@@ -1,0 +1,74 @@
+# Dreamer 4 stage 1: MAE video tokenizer (port of MMBench2's train_tokenizer.py).
+# Next: dreamer4.yaml with tokenizer_ckpt=<output_model_name>/weights_step_N.pt
+defaults:
+  - _self_
+  - launcher: local
+  - data: pusht
+
+stage: tokenizer
+output_model_name: dreamer4_tokenizer
+# Full Lightning checkpoint to resume from.
+ckpt_path: null
+
+num_workers: 6
+train_split: 0.9
+seed: 3072
+# Frames are resized to this; it is also the tokenizer's resolution.
+img_size: 128
+save_step_interval: 10000
+
+trainer:
+  default_root_dir: ${oc.env:STABLEWM_HOME}/checkpoints/${subdir}/pl_trainer
+  max_epochs: -1
+  max_steps: 100000
+  devices: auto
+  accelerator: gpu
+  precision: bf16-mixed
+  gradient_clip_val: 1.0
+
+loader:
+  batch_size: 64
+  num_workers: ${num_workers}
+  drop_last: True
+  persistent_workers: True
+  prefetch_factor: 3
+  pin_memory: True
+  shuffle: True
+
+optimizer:
+  type: AdamW
+  lr: 1e-4
+  weight_decay: 1e-2
+warmup_steps: 1000
+
+# Clips of history_size + num_preds frames. Single frames: the world model
+# encodes every frame on its own (as MMBench2's planner does), so the
+# tokenizer is trained that way too. Upstream trains on 24-frame clips.
+wm:
+  history_size: 1
+  num_preds: 0
+
+model:
+  _target_: stable_worldmodel.wm.dreamer4.Dreamer4Tokenizer
+  img_size: ${img_size}
+  patch_size: 8
+  channels: 3
+  d_model: 384
+  n_heads: 6
+  depth: 8
+  n_latents: 32
+  d_bottleneck: 32
+  dropout: 0.05
+  mlp_ratio: 4.0
+  time_every: 1
+  latents_only_time: true
+  mae_p_min: 0.0
+  mae_p_max: 0.9
+  input_norm: imagenet
+
+loss:
+  # Upstream uses weight 0.2 (AlexNet LPIPS on half the frames); needs `pip install lpips`.
+  lpips:
+    weight: 0.0
+    frac: 0.5
+    net: alex

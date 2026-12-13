@@ -1,0 +1,93 @@
+# Dreamer 4 stage 2: shortcut-forcing dynamics on a frozen tokenizer
+# (port of MMBench2's train_dynamics.py). Train the tokenizer first with
+# dreamer4_tokenizer.yaml, then pass tokenizer_ckpt=<run>/weights_step_N.pt.
+defaults:
+  - _self_
+  - launcher: local
+  - data: pusht
+
+stage: dynamics
+output_model_name: dreamer4
+# Stage-1 weights, resolved like load_pretrained; its config replaces model.tokenizer.
+tokenizer_ckpt: null
+ckpt_path: null
+
+num_workers: 6
+train_split: 0.9
+seed: 3072
+# Training frames are resized to this; set it to the tokenizer's img_size.
+img_size: 128
+save_step_interval: 10000
+
+trainer:
+  default_root_dir: ${oc.env:STABLEWM_HOME}/checkpoints/${subdir}/pl_trainer
+  max_epochs: -1
+  max_steps: 100000
+  devices: auto
+  accelerator: gpu
+  precision: bf16-mixed
+  gradient_clip_val: 1.0
+
+loader:
+  batch_size: 32
+  num_workers: ${num_workers}
+  drop_last: True
+  persistent_workers: True
+  prefetch_factor: 3
+  pin_memory: True
+  shuffle: True
+
+optimizer:
+  type: AdamW
+  lr: 1e-4
+  weight_decay: 1e-2
+warmup_steps: 1000
+
+# Training clips hold history_size + num_preds action blocks (upstream: 24
+# frames). history_size is also the planning context eval scripts default to;
+# the model can attend to up to the full clip.
+wm:
+  history_size: 1
+  num_preds: 15
+
+model:
+  _target_: stable_worldmodel.wm.dreamer4.Dreamer4
+  packing_factor: 2
+  # Denoising steps per imagined frame (power of two, <= dynamics.k_max).
+  sampling_steps: 4
+  tau_ctx: 0.0
+  # Set by the script: clip length, frameskip * action dim, tokenizer config.
+  max_context: null
+  action_dim: null
+  tokenizer: null
+  freeze_tokenizer: true
+  dynamics:
+    _target_: stable_worldmodel.wm.dreamer4.module.Dynamics
+    d_model: 512
+    d_bottleneck: ${model.tokenizer.d_bottleneck}
+    d_spatial: ${eval:'${model.tokenizer.d_bottleneck} * ${model.packing_factor}'}
+    n_spatial: ${eval:'${model.tokenizer.n_latents} // ${model.packing_factor}'}
+    n_register: 4
+    # Agent tokens carry the reward / BC heads; 0 disables both.
+    n_agent: 0
+    n_heads: 8
+    depth: 12
+    k_max: 64
+    dropout: 0.0
+    mlp_ratio: 4.0
+    time_every: 2
+    lang_dim: 0
+    action_dim: ${model.action_dim}
+    # Actions are z-scored, so do not clip them to [-1, 1] as upstream does.
+    action_clip: null
+
+loss:
+  # Fraction of each batch trained with the bootstrap (shortcut) target.
+  self_fraction: 0.25
+  bootstrap_start: 10000
+  # Optional heads (need model.dynamics.n_agent > 0 and a model.reward_head /
+  # model.policy_head config); unused by goal-conditioned planning.
+  reward:
+    weight: 0.0
+  bc:
+    weight: 0.0
