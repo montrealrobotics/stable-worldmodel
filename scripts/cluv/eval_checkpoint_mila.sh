@@ -39,10 +39,12 @@ FRAMESKIP=${FRAMESKIP:-5}
 (( 25 % FRAMESKIP == 0 && 5 % FRAMESKIP == 0 )) || { echo "unsupported frameskip $FRAMESKIP" >&2; exit 1; }
 HORIZONS=$(for k in 1 2 3 4 5; do printf '%d ' $(( 5 * k / FRAMESKIP )); done)
 PLAN_ARGS=(plan_config.action_block="$FRAMESKIP" plan_config.receding_horizon=$(( 5 / FRAMESKIP )))
+# Results go to <eval dir>_h<horizon in blocks>: keep other frameskips out of sched_n100_h*.
+DEFAULT_EVAL_DIR=sched_n100; (( FRAMESKIP == 5 )) || DEFAULT_EVAL_DIR=sched_n100_fs$FRAMESKIP
 cd "$(dirname "$0")/../.."
 CHECKPOINTS="$RUN_DIR/weights_epoch_$EPOCH.pt" GOAL_OFFSETS='10 15 20 25' \
 VENV_TAR=$L/swm_venv.tar DATASET_TAR=$L/datasets/$DATASET.lance.tar.gz \
-EVAL_SAVE_DIR=$L/evals/${EVAL_DIR:-sched_n100} HORIZON="${HORIZONS% }" CEM_ONLY=1 NUM_EVAL=100 PARALLEL_HORIZONS=1 \
+EVAL_SAVE_DIR=$L/evals/${EVAL_DIR:-$DEFAULT_EVAL_DIR} HORIZON="${HORIZONS% }" CEM_ONLY=1 NUM_EVAL=100 PARALLEL_HORIZONS=1 \
 EVAL_CONFIG=$EVAL_CONFIG DATASET_NAME=$DATASET.lance \
 sbatch --parsable --array=0-3 --partition=long --gres=gpu:$GPU:1 --cpus-per-task=10 --mem=32G --time=3:00:00 \
   --job-name="eval-${EVAL_DIR:+$EVAL_DIR-}$(basename "$RUN_DIR")-e$EPOCH" \
