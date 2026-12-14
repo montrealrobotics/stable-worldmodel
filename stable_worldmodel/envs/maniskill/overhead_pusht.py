@@ -13,16 +13,36 @@ from mani_skill.utils.structs.pose import Pose
 from .planar_panda_stick import PlanarPandaStick
 
 
+# World-fixed overhead view shared by overhead_camera (the RGB expert's input,
+# 128 px) and the optional overhead_camera_hr (the same view for world models
+# at another resolution, set through sensor_configs).
+OVERHEAD_EYE = [-0.10, -0.12, 0.85]
+OVERHEAD_TARGET = [-0.10, 0.03, 0.0]
+OVERHEAD_FOV = np.deg2rad(55)
+# Cameras rendered only for world models; RGB experts never see them.
+WORLD_MODEL_CAMERAS = ('base_camera', 'overhead_camera_hr')
+
+
 @register_env('OverheadPushT-v1', max_episode_steps=100)
 class OverheadPushTEnv(PushTEnv):
     # Slate blue contrasts with the white robot and the red/green task objects.
     TABLE_COLOR = np.array([0.12, 0.20, 0.28, 1.0], dtype=np.float32)
 
-    def __init__(self, *args, include_base_camera=False, **kwargs):
+    def __init__(
+        self,
+        *args,
+        include_base_camera=False,
+        include_overhead_hr=False,
+        **kwargs,
+    ):
         # Opt-in: also render ManiSkill's stock PushT `base_camera` (original
         # extrinsic) as a sensor, e.g. to save it while the policy sees only
         # the overhead view. Off by default so sensor_data stays overhead-only.
         self.include_base_camera = include_base_camera
+        # Opt-in: also render the overhead view as `overhead_camera_hr`
+        # (default 256 px; resize through sensor_configs), e.g. for a world
+        # model at another resolution than the 128 px RGB expert.
+        self.include_overhead_hr = include_overhead_hr
         super().__init__(*args, **kwargs)
 
     def reset(self, *args, **kwargs):
@@ -142,20 +162,32 @@ class OverheadPushTEnv(PushTEnv):
             if self.include_base_camera
             else []
         )
-        return [
+        # World-fixed view of the table's working area. A slight tilt gives
+        # the stick some visible length instead of an end-on view.
+        pose = sapien_utils.look_at(
+            eye=OVERHEAD_EYE, target=OVERHEAD_TARGET, up=[0, 1, 0]
+        )
+        cameras = [
             CameraConfig(
                 uid='overhead_camera',
-                # World-fixed view of the table's working area. A slight tilt
-                # gives the stick some visible length instead of an end-on view.
-                pose=sapien_utils.look_at(
-                    eye=[-0.10, -0.12, 0.85],
-                    target=[-0.10, 0.03, 0.0],
-                    up=[0, 1, 0],
-                ),
+                pose=pose,
                 width=128,
                 height=128,
-                fov=np.deg2rad(55),
+                fov=OVERHEAD_FOV,
                 near=0.01,
                 far=10,
             )
-        ] + base
+        ]
+        if self.include_overhead_hr:
+            cameras.append(
+                CameraConfig(
+                    uid='overhead_camera_hr',
+                    pose=pose,
+                    width=256,
+                    height=256,
+                    fov=OVERHEAD_FOV,
+                    near=0.01,
+                    far=10,
+                )
+            )
+        return cameras + base
