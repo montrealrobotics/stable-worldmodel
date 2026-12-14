@@ -31,11 +31,19 @@ fi
 # Planning history = the run's training history (wm.history_size in its config.yaml), unless set.
 HISTORY_LEN=${HISTORY_LEN:-$(awk '/^wm:/{w=1;next} w&&/^[^ ]/{exit} w&&$1=="history_size:"{print $2;exit}' "$RUN_DIR/config.yaml" 2>/dev/null || true)}
 export HISTORY_LEN=${HISTORY_LEN:-1}
+# Action block = the run's training frameskip (data.dataset.frameskip). The planning lookahead
+# (5..25 env steps) and the replanning interval (every 5 env steps) stay the same in env steps:
+# frameskip 5 -> horizons 1..5 blocks, replan every block; frameskip 1 -> horizons 5..25, replan every 5.
+FRAMESKIP=$(grep -m1 -E '^[[:space:]]+frameskip:[[:space:]]*[0-9]+' "$RUN_DIR/config.yaml" 2>/dev/null | awk '{print $2}' || true)
+FRAMESKIP=${FRAMESKIP:-5}
+(( 25 % FRAMESKIP == 0 && 5 % FRAMESKIP == 0 )) || { echo "unsupported frameskip $FRAMESKIP" >&2; exit 1; }
+HORIZONS=$(for k in 1 2 3 4 5; do printf '%d ' $(( 5 * k / FRAMESKIP )); done)
+PLAN_ARGS=(plan_config.action_block="$FRAMESKIP" plan_config.receding_horizon=$(( 5 / FRAMESKIP )))
 cd "$(dirname "$0")/../.."
 CHECKPOINTS="$RUN_DIR/weights_epoch_$EPOCH.pt" GOAL_OFFSETS='10 15 20 25' \
 VENV_TAR=$L/swm_venv.tar DATASET_TAR=$L/datasets/$DATASET.lance.tar.gz \
-EVAL_SAVE_DIR=$L/evals/${EVAL_DIR:-sched_n100} HORIZON='1 2 3 4 5' CEM_ONLY=1 NUM_EVAL=100 PARALLEL_HORIZONS=1 \
+EVAL_SAVE_DIR=$L/evals/${EVAL_DIR:-sched_n100} HORIZON="${HORIZONS% }" CEM_ONLY=1 NUM_EVAL=100 PARALLEL_HORIZONS=1 \
 EVAL_CONFIG=$EVAL_CONFIG DATASET_NAME=$DATASET.lance \
 sbatch --parsable --array=0-3 --partition=long --gres=gpu:$GPU:1 --cpus-per-task=10 --mem=32G --time=3:00:00 \
   --job-name="eval-${EVAL_DIR:+$EVAL_DIR-}$(basename "$RUN_DIR")-e$EPOCH" \
-  slurm_scripts/eval_vision_lewm.sbatch solver.batch_size=100 ++save_videos=false "$@"  # Mila copy (gitignored, not synced)
+  slurm_scripts/eval_vision_lewm.sbatch solver.batch_size=100 ++save_videos=false "${PLAN_ARGS[@]}" "$@"  # Mila copy (gitignored, not synced)
