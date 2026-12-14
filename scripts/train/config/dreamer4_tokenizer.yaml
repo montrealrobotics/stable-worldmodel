@@ -40,7 +40,8 @@ optimizer:
   type: AdamW
   lr: 1e-4
   weight_decay: 1e-2
-warmup_steps: 1000
+# Fraction of training steps in linear LR warmup (upstream: 1000 of ~100k).
+warmup_ratio: 0.01
 
 # Clips of history_size + num_preds frames: 24, as upstream. Frames are
 # reconstructed with causal time attention over the clip; the first frame of

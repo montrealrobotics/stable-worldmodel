@@ -1,0 +1,80 @@
+# Dreamer 4 stage 1 (tokenizer), matched to the LeWM baseline for an
+# objective comparison: base_s1/base_s2 in slurm_scripts/submit_scratch_main_cluv.sh
+# (ResLeWM, no BN, SIGReg 0.009) as launched by scripts/cluv/train_vision_lewm.sbatch.
+#
+# Same as LeWM: data (maniskill_vision; pass data.dataset.name), 128 px frames,
+# 2-frame clips at frameskip 5, batch 1024 clips, AdamW lr 1e-4 wd 1e-3,
+# 1% linear warmup then cosine (per step), bf16-mixed, global grad clip 1.0,
+# 20 epochs, weights_epoch_N.pt every epoch.
+# Dreamer 4's own: the objective (MAE reconstruction + 0.2 LPIPS, RMS-normalized)
+# and the decoder it needs. Encoder sized like LeWM's ViT-tiny (patch 16,
+# 192 wide, 12 layers, 3 heads; 5.9M vs 5.5M); the decoder mirrors it.
+# Latent: 16 tokens x 16 dims = 256 (LeWM: 192).
+defaults:
+  - _self_
+  - launcher: local
+  - data: maniskill_vision
+
+stage: tokenizer
+output_model_name: dreamer4_lewm_tokenizer
+ckpt_path: null
+
+num_workers: 10
+train_split: 0.9
+seed: 3072
+img_size: 128
+save_epoch_interval: 1
+save_step_interval: null
+
+trainer:
+  default_root_dir: ${oc.env:STABLEWM_HOME}/checkpoints/${subdir}/pl_trainer
+  max_epochs: 20
+  max_steps: -1
+  devices: auto
+  accelerator: gpu
+  precision: bf16-mixed
+  gradient_clip_val: 1.0
+
+loader:
+  batch_size: 1024
+  num_workers: ${num_workers}
+  drop_last: True
+  persistent_workers: True
+  prefetch_factor: 2
+  pin_memory: True
+  shuffle: True
+
+optimizer:
+  type: AdamW
+  lr: 1e-4
+  weight_decay: 1e-3
+warmup_ratio: 0.01
+
+wm:
+  history_size: 1
+  num_preds: 1
+
+model:
+  _target_: stable_worldmodel.wm.dreamer4.Dreamer4Tokenizer
+  img_size: ${img_size}
+  patch_size: 16
+  channels: 3
+  d_model: 192
+  n_heads: 3
+  depth: 12
+  n_latents: 16
+  d_bottleneck: 16
+  # LeWM's ViT has no dropout
+  dropout: 0.0
+  mlp_ratio: 4.0
+  time_every: 4
+  latents_only_time: true
+  mae_p_min: 0.0
+  mae_p_max: 0.9
+  input_norm: imagenet
+
+loss:
+  lpips:
+    weight: 0.2
+    frac: 0.5
+    net: alex

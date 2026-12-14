@@ -342,11 +342,41 @@ def _write_dataset(path):
             )
 
 
-def test_two_stage_training(tmp_path, monkeypatch):
+# (tokenizer config, dynamics config, per-stage size overrides, clip frames)
+TRAIN_CASES = {
+    'upstream': (
+        'dreamer4_tokenizer',
+        'dreamer4',
+        [
+            'model.patch_size=8',
+            'model.d_model=32',
+            'model.n_heads=2',
+            'model.depth=1',
+            'model.n_latents=8',
+            'model.d_bottleneck=8',
+            'wm.num_preds=3',
+        ],
+        [
+            'model.dynamics.d_model=32',
+            'model.dynamics.n_heads=2',
+            'model.dynamics.depth=2',
+            'model.dynamics.k_max=8',
+            'wm.num_preds=3',
+        ],
+        4,
+    ),
+    # the LeWM-matched configs at full model size, 2-frame clips
+    'lewm_matched': ('dreamer4_lewm_tokenizer', 'dreamer4_lewm', [], [], 2),
+}
+
+
+@pytest.mark.parametrize('case', list(TRAIN_CASES))
+def test_two_stage_training(tmp_path, monkeypatch, case):
     pytest.importorskip('lance')
     import hydra
     import stable_pretraining as spt
 
+    tok_name, dyn_name, tok_over, dyn_over, frames = TRAIN_CASES[case]
     spec = importlib.util.spec_from_file_location(
         'dreamer4_train_test', ROOT / 'scripts/train/dreamer4.py'
     )
@@ -378,6 +408,7 @@ def test_two_stage_training(tmp_path, monkeypatch):
         'data.dataset.keys_to_cache=[action]',
         'data.dataset.frameskip=2',
         'img_size=32',
+        'trainer.max_epochs=-1',
         'trainer.max_steps=3',
         'trainer.accelerator=cpu',
         'trainer.devices=1',
@@ -390,50 +421,37 @@ def test_two_stage_training(tmp_path, monkeypatch):
         'loader.persistent_workers=false',
         'loader.prefetch_factor=null',
         'wandb.enabled=false',
-        'warmup_steps=1',
     ]
     config_dir = str(ROOT / 'scripts/train/config')
     with hydra.initialize_config_dir(version_base=None, config_dir=config_dir):
         tok_cfg = hydra.compose(
-            'dreamer4_tokenizer',
+            tok_name,
             overrides=common
-            + [
-                'output_model_name=d4_tok',
-                'subdir=d4_tok',
-                'wm.num_preds=3',
-                'model.patch_size=8',
-                'model.d_model=32',
-                'model.n_heads=2',
-                'model.depth=1',
-                'model.n_latents=8',
-                'model.d_bottleneck=8',
-            ],
+            + ['output_model_name=d4_tok', 'subdir=d4_tok']
+            + tok_over,
         )
         dyn_cfg = hydra.compose(
-            'dreamer4',
+            dyn_name,
             overrides=common
             + [
                 'output_model_name=d4',
                 'subdir=d4',
-                'tokenizer_ckpt=d4_tok/weights_step_3.pt',
-                'wm.num_preds=3',
+                'tokenizer_ckpt=d4_tok/weights_epoch_1.pt',
                 'loss.bootstrap_start=0',
-                'model.dynamics.d_model=32',
-                'model.dynamics.n_heads=2',
-                'model.dynamics.depth=2',
-                'model.dynamics.k_max=8',
-            ],
+            ]
+            + dyn_over,
         )
     torch.set_num_threads(1)
     assert tok_cfg.loss.lpips.weight == 0.2
     trainer.run.__wrapped__(tok_cfg)
-    # LPIPS on every other frame of 4-frame clips: 2 frames per clip
-    assert lpips_calls and lpips_calls[0][0] == 4 * 2
+    # LPIPS on every other frame of each clip
+    assert lpips_calls and lpips_calls[0][0] == 4 * ((frames + 1) // 2)
     trainer.run.__wrapped__(dyn_cfg)
 
-    model = swm.wm.utils.load_pretrained('d4/weights_step_3.pt').eval()
+    # stopped mid-epoch by max_steps: the final export is weights_epoch_1.pt
+    model = swm.wm.utils.load_pretrained('d4/weights_epoch_1.pt').eval()
     assert isinstance(model, Dreamer4)
-    assert model.action_dim == 4 and model.max_context == 4
+    assert model.action_dim == 4 and model.max_context == frames
     cost = swm.planning.ShootingCostEvaluator(model, swm.planning.GoalMSE())
     info = {
         'pixels': torch.randn(1, 2, 1, 3, 32, 32),
@@ -442,3 +460,55 @@ def test_two_stage_training(tmp_path, monkeypatch):
     with torch.no_grad():
         c = cost.get_cost(info, torch.randn(1, 2, 3, 4))
     assert c.shape == (1, 2) and torch.isfinite(c).all()
+
+
+def test_lewm_matched_configs():
+    """The matched configs share LeWM's recipe and component sizes."""
+    import hydra
+    from omegaconf import OmegaConf
+
+    config_dir = str(ROOT / 'scripts/train/config')
+    with hydra.initialize_config_dir(version_base=None, config_dir=config_dir):
+        tok_cfg = hydra.compose('dreamer4_lewm_tokenizer')
+        dyn_cfg = hydra.compose('dreamer4_lewm')
+        lewm = hydra.compose(
+            'lewm',
+            overrides=[
+                'data=maniskill_vision',
+                'img_size=128',
+                'patch_size=16',
+                'wm.history_size=1',
+                'optimizer.lr=1e-4',
+                'loader.batch_size=1024',
+                'trainer.max_epochs=20',
+            ],
+        )
+    for cfg in (tok_cfg, dyn_cfg):
+        for key in (
+            'img_size',
+            'seed',
+            'train_split',
+            'warmup_ratio',
+            'optimizer',
+            'loader.batch_size',
+            'trainer.max_epochs',
+            'trainer.precision',
+            'trainer.gradient_clip_val',
+            'wm.history_size',
+            'wm.num_preds',
+            'data.dataset.frameskip',
+            'data.dataset.keys_to_load',
+        ):
+            assert OmegaConf.select(cfg, key) == OmegaConf.select(lewm, key), (
+                key
+            )
+
+    n = lambda m: sum(p.numel() for p in m.parameters()) / 1e6  # noqa: E731
+    tok = hydra.utils.instantiate(tok_cfg.model)
+    dyn_cfg.model.tokenizer = tok_cfg.model
+    dyn_cfg.model.action_dim = 10
+    model = hydra.utils.instantiate(dyn_cfg.model)
+    # LeWM: ViT-tiny encoder 5.50M, predictor 10.79M
+    assert 5.5 <= n(tok.encoder) <= 6.1
+    assert 9.7 <= n(model.dynamics) <= 11.3
+    assert model.n_spatial * model.d_spatial == 256

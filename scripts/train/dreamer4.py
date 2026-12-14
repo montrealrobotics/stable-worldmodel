@@ -10,6 +10,10 @@ Stage 2 trains the shortcut-forcing dynamics on the frozen tokenizer::
     python scripts/train/dreamer4.py \
         tokenizer_ckpt=dreamer4_tok_pusht/weights_step_100000.pt
 
+For the objective comparison with LeWM, ``dreamer4_lewm_tokenizer`` /
+``dreamer4_lewm`` reuse the LeWM baseline's data, clips, optimizer, schedule
+and sizes (cluster launcher: ``slurm_scripts/submit_dreamer4_lewm_cluv.sh``).
+
 ``tokenizer_ckpt`` resolves like ``load_pretrained`` (relative to
 ``$STABLEWM_HOME/checkpoints``). Stage 2 copies the tokenizer's config into
 ``model.tokenizer``, so its ``config.json`` and weights hold the whole world
@@ -58,22 +62,27 @@ class OfflineWandbManager(spt.Manager):
 
 
 class SaveCkptCallback(Callback):
-    """Export ``weights_step_N.pt`` every ``step_interval`` batches and at the end."""
+    """Export weights like LeWM's trainer.
 
-    def __init__(self, run_name, cfg, step_interval=None):
+    ``weights_epoch_N.pt`` every ``epoch_interval`` epochs, ``weights_step_N.pt``
+    every ``step_interval`` batches (if set), and the final weights when
+    training ends off-interval.
+    """
+
+    def __init__(self, run_name, cfg, epoch_interval=1, step_interval=None):
         super().__init__()
         self.run_name = run_name
         self.cfg = cfg
+        self.epoch_interval = epoch_interval
         self.step_interval = step_interval
-        self._last = None
+        self._saved_epoch = None
 
-    def _save(self, pl_module, step):
-        self._last = step
+    def _save(self, pl_module, filename):
         save_pretrained(
             pl_module.model,
             run_name=self.run_name,
             config=self.cfg,
-            filename=f'weights_step_{step}.pt',
+            filename=filename,
         )
 
     def on_train_batch_end(self, trainer, pl_module, outputs, batch, idx):
@@ -83,12 +92,20 @@ class SaveCkptCallback(Callback):
             and trainer.is_global_zero
             and step % self.step_interval == 0
         ):
-            self._save(pl_module, step)
+            self._save(pl_module, f'weights_step_{step}.pt')
+
+    def on_train_epoch_end(self, trainer, pl_module):
+        epoch = trainer.current_epoch + 1
+        if trainer.is_global_zero and epoch % self.epoch_interval == 0:
+            self._saved_epoch = epoch
+            self._save(pl_module, f'weights_epoch_{epoch}.pt')
 
     def on_train_end(self, trainer, pl_module):
-        step = trainer.fit_loop.total_batch_idx + 1
-        if trainer.is_global_zero and self._last != step:
-            self._save(pl_module, step)
+        # current_epoch counts finished epochs, plus one if stopped mid-epoch
+        epoch = max(trainer.current_epoch, 1)
+        if trainer.is_global_zero and self._saved_epoch != epoch:
+            self._saved_epoch = epoch
+            self._save(pl_module, f'weights_epoch_{epoch}.pt')
 
 
 def tokenizer_forward(self, batch, stage, cfg):
@@ -261,14 +278,20 @@ def run(cfg):
         extra['rms_bc'] = EmaRms()
         forward = dynamics_forward
 
-    total_steps = cfg.trainer.max_steps
+    # as LeWM: the schedule spans max_epochs (if > 0) or max_steps
+    max_epochs = cfg.trainer.max_epochs
+    total_steps = (
+        max_epochs * len(train) if max_epochs > 0 else cfg.trainer.max_steps
+    )
     optim = {
         'model_opt': {
             'modules': 'model',
             'optimizer': dict(cfg.optimizer),
             'scheduler': {
                 'type': 'LinearWarmupCosineAnnealingLR',
-                'warmup_steps': max(1, int(cfg.warmup_steps)),
+                'warmup_steps': max(
+                    1, int(cfg.get('warmup_ratio', 0.01) * total_steps)
+                ),
                 'max_steps': max(1, total_steps),
             },
             'interval': 'step',
@@ -306,7 +329,10 @@ def run(cfg):
         **OmegaConf.to_container(cfg.trainer, resolve=True),
         callbacks=[
             SaveCkptCallback(
-                cfg.output_model_name, cfg.model, cfg.save_step_interval
+                cfg.output_model_name,
+                cfg.model,
+                epoch_interval=cfg.get('save_epoch_interval', 1),
+                step_interval=cfg.get('save_step_interval'),
             )
         ],
         num_sanity_val_steps=1,

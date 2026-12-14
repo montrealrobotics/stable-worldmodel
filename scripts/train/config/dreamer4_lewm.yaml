@@ -1,0 +1,89 @@
+# Dreamer 4 stage 2 (dynamics), matched to the LeWM baseline; see
+# dreamer4_lewm_tokenizer.yaml for what is shared. Pass
+# tokenizer_ckpt=<stage-1 run>/weights_epoch_20.pt.
+#
+# Dynamics sized like LeWM's predictor (6 layers, head dim 64; 10.1M vs
+# 10.8M). Dropout stays 0 (LeWM's predictor: 0.1): the bootstrap targets come
+# from the model itself in train mode, so dropout would make the objective's
+# targets noisy. Shortcut-forcing settings as
+# upstream (k_max 64, 25% bootstrap rows from step 10k, 4 sampling steps).
+# Planning: 1 context frame (wm.history_size), goal-latent MSE, as LeWM.
+defaults:
+  - _self_
+  - launcher: local
+  - data: maniskill_vision
+
+stage: dynamics
+output_model_name: dreamer4_lewm
+tokenizer_ckpt: null
+ckpt_path: null
+
+num_workers: 10
+train_split: 0.9
+seed: 3072
+img_size: 128
+save_epoch_interval: 1
+save_step_interval: null
+
+trainer:
+  default_root_dir: ${oc.env:STABLEWM_HOME}/checkpoints/${subdir}/pl_trainer
+  max_epochs: 20
+  max_steps: -1
+  devices: auto
+  accelerator: gpu
+  precision: bf16-mixed
+  gradient_clip_val: 1.0
+
+loader:
+  batch_size: 1024
+  num_workers: ${num_workers}
+  drop_last: True
+  persistent_workers: True
+  prefetch_factor: 2
+  pin_memory: True
+  shuffle: True
+
+optimizer:
+  type: AdamW
+  lr: 1e-4
+  weight_decay: 1e-3
+warmup_ratio: 0.01
+
+wm:
+  history_size: 1
+  num_preds: 1
+
+model:
+  _target_: stable_worldmodel.wm.dreamer4.Dreamer4
+  packing_factor: 2
+  sampling_steps: 4
+  tau_ctx: 0.0
+  max_context: null
+  action_dim: null
+  tokenizer: null
+  freeze_tokenizer: true
+  dynamics:
+    _target_: stable_worldmodel.wm.dreamer4.module.Dynamics
+    d_model: 320
+    d_bottleneck: ${model.tokenizer.d_bottleneck}
+    d_spatial: ${eval:'${model.tokenizer.d_bottleneck} * ${model.packing_factor}'}
+    n_spatial: ${eval:'${model.tokenizer.n_latents} // ${model.packing_factor}'}
+    n_register: 4
+    n_agent: 0
+    n_heads: 5
+    depth: 6
+    k_max: 64
+    dropout: 0.0
+    mlp_ratio: 4.0
+    time_every: 1
+    lang_dim: 0
+    action_dim: ${model.action_dim}
+    action_clip: null
+
+loss:
+  self_fraction: 0.25
+  bootstrap_start: 10000
+  reward:
+    weight: 0.0
+  bc:
+    weight: 0.0
