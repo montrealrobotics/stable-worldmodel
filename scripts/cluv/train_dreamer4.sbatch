@@ -12,6 +12,9 @@
 #     --run-name=d4_lewm_tok <hydra overrides...>
 # Stage 2: --config=dreamer4_lewm ... tokenizer_ckpt=<stage-1 run>_<job>/weights_epoch_20.pt
 # The recipe lives in the config (scripts/train/config/dreamer4_lewm*.yaml).
+# --script=robojepa trains scripts/train/robojepa.py instead (config
+# robojepa_lewm; its encoder_ckpt defaults to
+# $SCRATCH/le-wm/vjepa2_1_vitb_dist_vitG_384.pt).
 # The run lands in $SCRATCH/le-wm/checkpoints/<run-name>_<job id>.
 
 set -euo pipefail
@@ -19,11 +22,13 @@ set -euo pipefail
 DATASET_ARCHIVE=""
 RUN_NAME="dreamer4"
 CONFIG_NAME="dreamer4_lewm"
+SCRIPT="dreamer4"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --config=*) CONFIG_NAME="${1#*=}"; shift ;;
     --dataset=*) DATASET_ARCHIVE="${1#*=}"; shift ;;
     --run-name=*) RUN_NAME="${1#*=}"; shift ;;
+    --script=*) SCRIPT="${1#*=}"; shift ;;
     *) break ;;
   esac
 done
@@ -45,7 +50,7 @@ export STABLEWM_HOME="$SCRATCH/le-wm"
 RUN_NAME="${RUN_NAME}_${SLURM_JOB_ID}"
 # Private venv per job (see train_vision_lewm.sbatch).
 export UV_PROJECT_ENVIRONMENT="${SLURM_TMPDIR:?}/venv"
-uv run --extra train --extra data python scripts/train/dreamer4.py \
+uv run --extra train --extra data python "scripts/train/${SCRIPT}.py" \
   --config-name="$CONFIG_NAME" \
   data.dataset.name="$DATASET_NAME" \
   output_model_name="$RUN_NAME" \
