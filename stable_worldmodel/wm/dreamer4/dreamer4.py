@@ -481,12 +481,21 @@ class Dreamer4(nn.Module):
 
     # -- latents -----------------------------------------------------------
 
-    def encode_frames(self, pixels: torch.Tensor) -> torch.Tensor:
-        """Pixels ``(B, T, C, H, W)`` -> packed latents ``(B, T, n_spatial, d_spatial)``."""
+    def encode_frames(
+        self, pixels: torch.Tensor, independent: bool = True
+    ) -> torch.Tensor:
+        """Pixels ``(B, T, C, H, W)`` -> packed latents ``(B, T, n_spatial, d_spatial)``.
+
+        ``independent=True`` (planning, as upstream's planner) encodes each
+        frame alone; ``False`` (dynamics training, as upstream's trainer)
+        encodes the clip through the tokenizer's causal time attention.
+        """
         with torch.set_grad_enabled(
             torch.is_grad_enabled() and not self.freeze_tokenizer
         ):
-            z = self.tokenizer.encode(self.tokenizer.to_unit(pixels))
+            z = self.tokenizer.encode(
+                self.tokenizer.to_unit(pixels), independent=independent
+            )
         z = pack_bottleneck_to_spatial(
             z, n_spatial=self.n_spatial, k=self.packing_factor
         )
@@ -837,14 +846,16 @@ def shortcut_forcing_loss(
             (pred.float() - tgt.float()).pow(2) * dim_mask
         ).sum() / dim_mask.sum().clamp_min(1.0)
 
-    def _norm(rms, value):
-        if rms is None or float(value.detach()) <= 0.0:
+    # As upstream: the flow RMS always updates; the head RMS only once the
+    # head loss is on (a zero loss would drag its running RMS toward 0).
+    def _norm(rms, value, skip_zero=True):
+        if rms is None or (skip_zero and float(value.detach()) <= 0.0):
             return value
         rms.update(value)
         return rms.normalize(value)
 
     loss = (
-        _norm(rms_flow, loss_flow)
+        _norm(rms_flow, loss_flow, skip_zero=False)
         + reward_weight * _norm(rms_rew, loss_rew)
         + bc_weight * _norm(rms_bc, loss_bc)
     )

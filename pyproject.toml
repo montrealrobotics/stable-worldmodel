@@ -39,6 +39,7 @@ train = [
     "datasets>=2.20.0",
     "hydra-submitit-launcher",
     "wandb",
+    "lpips", # Dreamer 4 tokenizer loss (scripts/train/dreamer4.py)
 ]
 
 # Lance dataset storage — the default dataset format. Split out of the base

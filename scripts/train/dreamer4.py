@@ -117,7 +117,8 @@ def dynamics_forward(self, batch, stage, cfg):
     """Stage 2: shortcut forcing on frozen tokenizer latents."""
     model = self.model
     with torch.no_grad():
-        z1 = model.encode_frames(batch['pixels'])
+        # clip encoded jointly (causal tokenizer), as upstream's trainer does
+        z1 = model.encode_frames(batch['pixels'], independent=False)
     actions, act_mask = model.led_to_actions(batch['action'])
 
     B = z1.shape[0]
@@ -140,6 +141,10 @@ def dynamics_forward(self, batch, stage, cfg):
         rms_rew=self.rms_rew if training else None,
         rms_bc=self.rms_bc if training else None,
     )
+    if training and self.trainer.world_size > 1:
+        # as upstream: average the running RMS over ranks after each update
+        for rms in (self.rms_flow, self.rms_rew, self.rms_bc):
+            rms.sync(self.trainer.world_size)
     batch['loss'] = loss
     self.log_dict(
         {f'{stage}/{k}': v for k, v in {'loss': loss.detach(), **aux}.items()},

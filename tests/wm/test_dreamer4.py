@@ -1,6 +1,8 @@
 """Dreamer 4 (MMBench2 port): model, planning surface, checkpoints, training."""
 
 import importlib.util
+import sys
+import types
 from argparse import Namespace
 from pathlib import Path
 
@@ -114,6 +116,22 @@ def test_encode_rollout_shapes_and_context():
     ctx = model.encode({'pixels': info['pixels'][:, 0]})['emb']
     torch.testing.assert_close(pred[:, 0, :H], ctx)
     assert torch.isfinite(pred).all()
+
+
+def test_joint_clip_encoding_is_causal():
+    """Training encodes clips jointly; frame 0 matches single-frame encoding."""
+    model = _model()
+    pixels = torch.randn(2, 4, 3, 32, 32)
+    joint = model.encode_frames(pixels, independent=False)
+    alone = model.encode_frames(pixels, independent=True)
+    torch.testing.assert_close(joint[:, 0], alone[:, 0])
+    assert not torch.allclose(joint[:, 1:], alone[:, 1:])
+    # causal: changing a later frame leaves earlier latents unchanged
+    edited = pixels.clone()
+    edited[:, 3] += 1.0
+    torch.testing.assert_close(
+        model.encode_frames(edited, independent=False)[:, :3], joint[:, :3]
+    )
 
 
 def test_kv_cache_matches_full_sequence():
@@ -338,6 +356,21 @@ def test_two_stage_training(tmp_path, monkeypatch):
     monkeypatch.setattr(spt.get_config(), 'cache_dir', str(tmp_path / 'spt'))
     data = tmp_path / 'toy.lance'
     _write_dataset(data)
+    # stand-in for the lpips package: no AlexNet download in tests
+    lpips_calls = []
+
+    class _FakeLPIPS(torch.nn.Module):
+        def __init__(self, net):
+            super().__init__()
+            self.scale = torch.nn.Parameter(torch.ones(()))
+
+        def forward(self, a, b):
+            lpips_calls.append(a.shape)
+            return self.scale * (a - b).abs().mean(dim=(1, 2, 3), keepdim=True)
+
+    monkeypatch.setitem(
+        sys.modules, 'lpips', types.SimpleNamespace(LPIPS=_FakeLPIPS)
+    )
 
     common = [
         f'data.dataset.name={data}',
@@ -367,6 +400,7 @@ def test_two_stage_training(tmp_path, monkeypatch):
             + [
                 'output_model_name=d4_tok',
                 'subdir=d4_tok',
+                'wm.num_preds=3',
                 'model.patch_size=8',
                 'model.d_model=32',
                 'model.n_heads=2',
@@ -391,7 +425,10 @@ def test_two_stage_training(tmp_path, monkeypatch):
             ],
         )
     torch.set_num_threads(1)
+    assert tok_cfg.loss.lpips.weight == 0.2
     trainer.run.__wrapped__(tok_cfg)
+    # LPIPS on every other frame of 4-frame clips: 2 frames per clip
+    assert lpips_calls and lpips_calls[0][0] == 4 * 2
     trainer.run.__wrapped__(dyn_cfg)
 
     model = swm.wm.utils.load_pretrained('d4/weights_step_3.pt').eval()

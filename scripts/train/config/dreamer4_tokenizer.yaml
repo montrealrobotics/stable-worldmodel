@@ -27,7 +27,8 @@ trainer:
   gradient_clip_val: 1.0
 
 loader:
-  batch_size: 64
+  # clips per batch (upstream: 12 per GPU)
+  batch_size: 12
   num_workers: ${num_workers}
   drop_last: True
   persistent_workers: True
@@ -41,12 +42,12 @@ optimizer:
   weight_decay: 1e-2
 warmup_steps: 1000
 
-# Clips of history_size + num_preds frames. Single frames: the world model
-# encodes every frame on its own (as MMBench2's planner does), so the
-# tokenizer is trained that way too. Upstream trains on 24-frame clips.
+# Clips of history_size + num_preds frames: 24, as upstream. Frames are
+# reconstructed with causal time attention over the clip; the first frame of
+# each clip covers the single-frame encoding planning uses.
 wm:
   history_size: 1
-  num_preds: 0
+  num_preds: 23
 
 model:
   _target_: stable_worldmodel.wm.dreamer4.Dreamer4Tokenizer
@@ -67,8 +68,9 @@ model:
   input_norm: imagenet
 
 loss:
-  # Upstream uses weight 0.2 (AlexNet LPIPS on half the frames); needs `pip install lpips`.
+  # As upstream: MSE + 0.2 * AlexNet LPIPS on every other frame, each
+  # divided by its running RMS. Needs the `lpips` package (train extra).
   lpips:
-    weight: 0.0
+    weight: 0.2
     frac: 0.5
     net: alex

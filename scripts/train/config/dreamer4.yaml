@@ -29,7 +29,8 @@ trainer:
   gradient_clip_val: 1.0
 
 loader:
-  batch_size: 32
+  # upstream: 64 per GPU
+  batch_size: 64
   num_workers: ${num_workers}
   drop_last: True
   persistent_workers: True
@@ -43,12 +44,13 @@ optimizer:
   weight_decay: 1e-2
 warmup_steps: 1000
 
-# Training clips hold history_size + num_preds action blocks (upstream: 24
-# frames). history_size is also the planning context eval scripts default to;
-# the model can attend to up to the full clip.
+# Training clips hold history_size + num_preds action blocks: 24, as upstream
+# (episodes shorter than 24 * frameskip env steps yield no clips).
+# history_size is also the planning context eval scripts default to; the
+# model can attend to up to the full clip.
 wm:
   history_size: 1
-  num_preds: 15
+  num_preds: 23
 
 model:
   _target_: stable_worldmodel.wm.dreamer4.Dreamer4
