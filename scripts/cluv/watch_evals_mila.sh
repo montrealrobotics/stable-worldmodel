@@ -9,6 +9,8 @@
 #   EVAL_HORIZON_STEPS of each submission); empty (default) = one array with the script's default horizons.
 #   Every eval array is chained (afterany) on the previous one, so at most one 4-task array runs at a
 #   time; EVAL_AFTER=<job id> chains the first one on an existing job (e.g. after a watcher restart).
+#   EVAL_AFTER=auto: every submission waits for the newest eval-* job in your queue at that moment, so a
+#   second watcher (or a manual eval loop) joins the existing chain instead of starting a parallel one.
 # For each job, the run dir is $L/checkpoints/*_<job id>. Each listed weights_epoch_N.pt is
 # handed to scripts/cluv/eval_checkpoint_mila.sh once complete (size unchanged for 30 s;
 # torch.save is not atomic). A marker .eval_submitted_N in the run dir prevents repeats, also
@@ -26,7 +28,14 @@ log() { echo "$(date '+%F %T') $*"; }
 # Id of the last eval array submitted (the next one waits for it). A file, because
 # submit_ready runs in a command-substitution subshell.
 LAST_FILE=$(mktemp); trap 'rm -f "$LAST_FILE"' EXIT
+AUTO_AFTER=0
+if [[ "${EVAL_AFTER:-}" == auto ]]; then AUTO_AFTER=1; EVAL_AFTER=; fi
 echo "${EVAL_AFTER:-}" > "$LAST_FILE"
+
+# Newest eval array job of this user still in the queue (empty if none).
+newest_eval() {
+  squeue -u "$USER" -h -o '%A %j' 2>/dev/null | awk '$2 ~ /^eval-/ {print $1}' | sort -n | tail -1
+}
 IFS=';' read -r -a SPLITS <<< "${EVAL_SPLITS:-}"
 (( ${#SPLITS[@]} )) || SPLITS=("")
 
@@ -34,6 +43,10 @@ IFS=';' read -r -a SPLITS <<< "${EVAL_SPLITS:-}"
 submit_eval() {
   local id after
   after=$(cat "$LAST_FILE")
+  if (( AUTO_AFTER )); then
+    local newest; newest=$(newest_eval)
+    [[ -n "$newest" ]] && after=$newest
+  fi
   id=$(EVAL_AFTER="$after" EVAL_HORIZON_STEPS="${3:-${EVAL_HORIZON_STEPS:-}}" \
        bash scripts/cluv/eval_checkpoint_mila.sh "$1" "$2") || return 1
   echo "$id" > "$LAST_FILE"
