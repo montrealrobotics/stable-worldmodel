@@ -37,15 +37,21 @@ export HISTORY_LEN=${HISTORY_LEN:-1}
 FRAMESKIP=$(grep -m1 -E '^[[:space:]]+frameskip:[[:space:]]*[0-9]+' "$RUN_DIR/config.yaml" 2>/dev/null | awk '{print $2}' || true)
 FRAMESKIP=${FRAMESKIP:-5}
 (( 25 % FRAMESKIP == 0 && 5 % FRAMESKIP == 0 )) || { echo "unsupported frameskip $FRAMESKIP" >&2; exit 1; }
-HORIZONS=$(for k in 1 2 3 4 5; do printf '%d ' $(( 5 * k / FRAMESKIP )); done)
+# Subsets (e.g. to rerun cells that timed out): EVAL_HORIZON_STEPS (lookahead in env steps, multiples
+# of 5), EVAL_GOALS (goal offsets; one array task each), EVAL_TIME (per task).
+EVAL_HORIZON_STEPS=${EVAL_HORIZON_STEPS:-5 10 15 20 25}
+EVAL_GOALS=${EVAL_GOALS:-10 15 20 25}
+read -ra _goals <<< "$EVAL_GOALS"
+for st in $EVAL_HORIZON_STEPS; do (( st % 5 == 0 )) || { echo "horizon $st is not a multiple of 5 env steps" >&2; exit 1; }; done
+HORIZONS=$(for st in $EVAL_HORIZON_STEPS; do printf '%d ' $(( st / FRAMESKIP )); done)
 PLAN_ARGS=(plan_config.action_block="$FRAMESKIP" plan_config.receding_horizon=$(( 5 / FRAMESKIP )))
 # Results go to <eval dir>_h<horizon in blocks>: keep other frameskips out of sched_n100_h*.
 DEFAULT_EVAL_DIR=sched_n100; (( FRAMESKIP == 5 )) || DEFAULT_EVAL_DIR=sched_n100_fs$FRAMESKIP
 cd "$(dirname "$0")/../.."
-CHECKPOINTS="$RUN_DIR/weights_epoch_$EPOCH.pt" GOAL_OFFSETS='10 15 20 25' \
+CHECKPOINTS="$RUN_DIR/weights_epoch_$EPOCH.pt" GOAL_OFFSETS="$EVAL_GOALS" \
 VENV_TAR=$L/swm_venv.tar DATASET_TAR=$L/datasets/$DATASET.lance.tar.gz \
 EVAL_SAVE_DIR=$L/evals/${EVAL_DIR:-$DEFAULT_EVAL_DIR} HORIZON="${HORIZONS% }" CEM_ONLY=1 NUM_EVAL=100 PARALLEL_HORIZONS=1 \
 EVAL_CONFIG=$EVAL_CONFIG DATASET_NAME=$DATASET.lance \
-sbatch --parsable --array=0-3 --partition=long --gres=gpu:$GPU:1 --cpus-per-task=10 --mem=32G --time=3:00:00 \
+sbatch --parsable --array=0-$(( ${#_goals[@]} - 1 )) --partition=long --gres=gpu:$GPU:1 --cpus-per-task=10 --mem=32G --time=${EVAL_TIME:-3:00:00} \
   --job-name="eval-${EVAL_DIR:+$EVAL_DIR-}$(basename "$RUN_DIR")-e$EPOCH" \
   slurm_scripts/eval_vision_lewm.sbatch solver.batch_size=100 ++save_videos=false "${PLAN_ARGS[@]}" "$@"  # Mila copy (gitignored, not synced)
