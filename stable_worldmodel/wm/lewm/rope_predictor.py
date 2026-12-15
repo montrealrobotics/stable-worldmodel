@@ -15,7 +15,9 @@ the same widths and depth) and changes only how time is encoded:
   history window can be trained.
 * A causal local window (``temporal_window`` frames, the frame itself
   included) limits how far back each frame attends, as RoboJEPA does with its
-  8-frame window. ``None`` attends to the whole past (plain causal).
+  8-frame window. It defaults to ``num_frames`` (the history size the planner
+  uses), so clips longer than the history train with the planning context;
+  ``None`` (``null`` in a config) attends to the whole past (plain causal).
 
 Optional changes, off by default so the first comparison isolates the above:
 ``qk_norm`` (RMSNorm on queries and keys per head) and ``norm='rms'``
@@ -183,8 +185,8 @@ class RoPEPredictor(nn.Module):
     uses; ``LeWM.rollout`` reads it), depth, heads, mlp_dim, input_dim,
     hidden_dim, output_dim, dim_head, dropout, emb_dropout, inner_norm.
     New:
-        temporal_window: frames each frame attends to, itself included;
-            ``None`` attends to the whole past.
+        temporal_window: frames each frame attends to, itself included.
+            Default: ``num_frames``. ``None`` attends to the whole past.
         qk_norm: RMSNorm on queries and keys per head.
         norm: ``'layer'`` (LeWM) or ``'rms'``.
         rope_base: RoPE frequency base.
@@ -204,13 +206,17 @@ class RoPEPredictor(nn.Module):
         dropout=0.0,
         emb_dropout=0.0,
         inner_norm=True,
-        temporal_window=None,
+        temporal_window='num_frames',
         qk_norm=False,
         norm='layer',
         rope_base=10000.0,
     ):
         super().__init__()
-        if temporal_window is not None and temporal_window < 1:
+        if temporal_window == 'num_frames':
+            temporal_window = num_frames
+        if temporal_window is not None and (
+            not isinstance(temporal_window, int) or temporal_window < 1
+        ):
             raise ValueError(
                 f'temporal_window must be >= 1, got {temporal_window}'
             )

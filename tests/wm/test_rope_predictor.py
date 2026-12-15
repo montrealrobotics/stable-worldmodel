@@ -96,6 +96,24 @@ def test_window_reach_grows_with_depth():
     assert torch.allclose(out[:, 5:], out2[:, 5:], atol=1e-6)
 
 
+def test_window_defaults_to_num_frames():
+    """Unset window = history size; explicit None = whole past."""
+    assert _predictor(num_frames=5).temporal_window == 5
+    assert _predictor(num_frames=3).temporal_window == 3
+    assert _predictor(temporal_window=None).temporal_window is None
+    x, c = _inputs(9)
+    assert torch.allclose(
+        _predictor(num_frames=4)(x, c),
+        _predictor(num_frames=4, temporal_window=4)(x, c),
+        atol=1e-6,
+    )
+    assert not torch.allclose(
+        _predictor(num_frames=4)(x, c),
+        _predictor(num_frames=4, temporal_window=None)(x, c),
+        atol=1e-4,
+    )
+
+
 def test_window_none_is_plain_causal():
     x, c = _inputs(6)
     assert torch.allclose(
@@ -158,6 +176,8 @@ def test_rejects_bad_options():
         _predictor(temporal_window=0)
     with pytest.raises(ValueError):
         _predictor(norm='batch')
+    with pytest.raises(ValueError):
+        _predictor(temporal_window='5')
 
 
 def test_gradients_reach_all_parameters():
