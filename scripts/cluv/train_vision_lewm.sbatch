@@ -46,6 +46,10 @@ RUN_NAME="${RUN_NAME}_${SLURM_JOB_ID}"
 # Private venv per job: `cluv sync` / `cluv submit` run a plain `uv sync` (no extras) on the shared
 # project .venv, which deletes the train/data extras under any job still using it.
 export UV_PROJECT_ENVIRONMENT="${SLURM_TMPDIR:?}/venv"
+# Python of the job venv: uv prefers its own managed interpreters (e.g. a 3.10 in
+# ~/.local/share/uv/python) over the system 3.11 the shared .venv and the offline uv cache use;
+# without the pin, offline nodes (rorqual) fail to find e.g. the cp310 torch wheel.
+export UV_PYTHON="${UV_PYTHON:-3.11}"
 uv run --extra train --extra data python scripts/train/lewm.py \
   --config-name="$CONFIG_NAME" \
   data=maniskill_vision \
