@@ -7,6 +7,8 @@
 # for eval_wm.py after the epoch, e.g. the oracle planning cost (scripts/plan/pose_probe.py):
 #   EVAL_DIR=oracle_cost bash scripts/cluv/eval_checkpoint_mila.sh <run dir> 20 \
 #     objective=pose_probe objective.probe_path=$L/pose_probes/<run>/<label>_both.pt
+# EVAL_AFTER=<job id>: start only after that job has ended (afterany). Chain arrays with it so at
+# most 4 eval tasks run at once (each array has <= 4 tasks); the job id is printed on stdout.
 set -euo pipefail
 RUN_DIR=$1
 EPOCH=$2
@@ -52,6 +54,6 @@ CHECKPOINTS="$RUN_DIR/weights_epoch_$EPOCH.pt" GOAL_OFFSETS="$EVAL_GOALS" \
 VENV_TAR=$L/swm_venv.tar DATASET_TAR=$L/datasets/$DATASET.lance.tar.gz \
 EVAL_SAVE_DIR=$L/evals/${EVAL_DIR:-$DEFAULT_EVAL_DIR} HORIZON="${HORIZONS% }" CEM_ONLY=1 NUM_EVAL=100 PARALLEL_HORIZONS=1 \
 EVAL_CONFIG=$EVAL_CONFIG DATASET_NAME=$DATASET.lance \
-sbatch --parsable --array=0-$(( ${#_goals[@]} - 1 )) --partition=long --gres=gpu:$GPU:1 --cpus-per-task=10 --mem=32G --time=${EVAL_TIME:-3:00:00} \
+sbatch --parsable ${EVAL_AFTER:+--dependency=afterany:$EVAL_AFTER} --array=0-$(( ${#_goals[@]} - 1 )) --partition=long --gres=gpu:$GPU:1 --cpus-per-task=10 --mem=32G --time=${EVAL_TIME:-3:00:00} \
   --job-name="eval-${EVAL_DIR:+$EVAL_DIR-}$(basename "$RUN_DIR")-e$EPOCH" \
   slurm_scripts/eval_vision_lewm.sbatch solver.batch_size=100 ++save_videos=false "${PLAN_ARGS[@]}" "$@"  # Mila copy (gitignored, not synced)
