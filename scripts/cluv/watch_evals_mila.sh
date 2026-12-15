@@ -5,6 +5,10 @@
 #   EPOCHS="5 10 15 16 17 18 19 20" (default)  POLL_SECONDS=120
 #   Runs trained on basecam_fov1_* data: DATASET=basecam_fov1_noisy_replay_100k EVAL_CONFIG=maniskill_basecam
 #   (passed through to eval_checkpoint_mila.sh)
+#   EVAL_SPLITS="5 10;15;20 25": one eval array per ';'-separated group of horizons (env steps,
+#   EVAL_HORIZON_STEPS of each submission); empty (default) = one array with the script's default horizons.
+#   Every eval array is chained (afterany) on the previous one, so at most one 4-task array runs at a
+#   time; EVAL_AFTER=<job id> chains the first one on an existing job (e.g. after a watcher restart).
 # For each job, the run dir is $L/checkpoints/*_<job id>. Each listed weights_epoch_N.pt is
 # handed to scripts/cluv/eval_checkpoint_mila.sh once complete (size unchanged for 30 s;
 # torch.save is not atomic). A marker .eval_submitted_N in the run dir prevents repeats, also
@@ -19,19 +23,47 @@ POLL_SECONDS=${POLL_SECONDS:-120}
 
 log() { echo "$(date '+%F %T') $*"; }
 
+# Id of the last eval array submitted (the next one waits for it). A file, because
+# submit_ready runs in a command-substitution subshell.
+LAST_FILE=$(mktemp); trap 'rm -f "$LAST_FILE"' EXIT
+echo "${EVAL_AFTER:-}" > "$LAST_FILE"
+IFS=';' read -r -a SPLITS <<< "${EVAL_SPLITS:-}"
+(( ${#SPLITS[@]} )) || SPLITS=("")
+
+# Submits one eval array of epoch $2 of run $1 with horizons $3 (empty: default), chained.
+submit_eval() {
+  local id after
+  after=$(cat "$LAST_FILE")
+  id=$(EVAL_AFTER="$after" EVAL_HORIZON_STEPS="${3:-${EVAL_HORIZON_STEPS:-}}" \
+       bash scripts/cluv/eval_checkpoint_mila.sh "$1" "$2") || return 1
+  echo "$id" > "$LAST_FILE"
+  echo "$id"
+}
+
 # Prints the run dir of a job (empty until the job has created it).
 run_dir() { compgen -G "$L/checkpoints/*_$1" | head -1 || true; }
 
 # Submits ready epochs of one run; prints how many listed epochs are still unsubmitted.
 submit_ready() {
-  local dir=$1 e f size left=0
+  local dir=$1 e f size left=0 id
   for e in $EPOCHS; do
     [[ -e "$dir/.eval_submitted_$e" ]] && continue
     f="$dir/weights_epoch_$e.pt"
     if [[ -s "$f" ]] && size=$(stat -c %s "$f") && sleep "${SETTLE_SECONDS:-30}" && [[ "$(stat -c %s "$f")" == "$size" ]]; then
-      if id=$(bash scripts/cluv/eval_checkpoint_mila.sh "$dir" "$e"); then
+      local i ok=1 marker
+      for i in "${!SPLITS[@]}"; do
+        marker="$dir/.eval_submitted_${e}_$i"
+        (( ${#SPLITS[@]} == 1 )) && marker="$dir/.eval_submitted_$e"
+        [[ -e "$marker" ]] && continue
+        if id=$(submit_eval "$dir" "$e" "${SPLITS[$i]}"); then
+          touch "$marker"
+          log "$(basename "$dir") epoch $e horizons ${SPLITS[$i]:-default} -> eval $id" >&2
+        else
+          ok=0; break
+        fi
+      done
+      if (( ok )); then
         touch "$dir/.eval_submitted_$e"
-        log "$(basename "$dir") epoch $e -> eval $id" >&2
         continue
       fi
       log "$(basename "$dir") epoch $e: eval submission failed, retrying" >&2
