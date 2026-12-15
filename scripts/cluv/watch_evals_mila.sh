@@ -32,9 +32,10 @@ AUTO_AFTER=0
 if [[ "${EVAL_AFTER:-}" == auto ]]; then AUTO_AFTER=1; EVAL_AFTER=; fi
 echo "${EVAL_AFTER:-}" > "$LAST_FILE"
 
-# Newest eval array job of this user still in the queue (empty if none).
+# Newest eval array job of this user still in the queue (empty if none). %F is the array job id:
+# running array tasks get their own, newer job ids (%A), which are not the end of the chain.
 newest_eval() {
-  squeue -u "$USER" -h -o '%A %j' 2>/dev/null | awk '$2 ~ /^eval-/ {print $1}' | sort -n | tail -1
+  squeue -u "$USER" -h -o '%F %j' 2>/dev/null | awk '$2 ~ /^eval-/ {print $1}' | sort -n | tail -1
 }
 IFS=';' read -r -a SPLITS <<< "${EVAL_SPLITS:-}"
 (( ${#SPLITS[@]} )) || SPLITS=("")
