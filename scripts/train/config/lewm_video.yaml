@@ -1,0 +1,18 @@
+# LeWM on causal video tokens (LeWMVideo + STVideoEncoder).
+# A clip of history_size + 1 consecutive frames is encoded in one pass; every
+# video token predicts the next one from itself and its action (predictor
+# window 1), so history_size sets how many pairs a clip trains, not the
+# predictor's context. Pass wm.history_size and data.dataset.frameskip on the
+# command line (train_vision_lewm.sbatch sets history_size=1).
+defaults:
+  - lewm
+  - override model/encoder: st_video
+  - _self_
+
+output_model_name: lewm_video
+
+model:
+  _target_: stable_worldmodel.wm.lewm.LeWMVideo
+  predictor:
+    _target_: stable_worldmodel.wm.lewm.rope_predictor.RoPEPredictor
+    temporal_window: 1

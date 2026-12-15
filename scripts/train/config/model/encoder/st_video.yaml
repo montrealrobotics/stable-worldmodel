@@ -1,0 +1,11 @@
+# Causal spatio-temporal ViT (divided attention), ViT-tiny sizes; see st_video_encoder.py.
+_target_: stable_worldmodel.wm.lewm.st_video_encoder.STVideoEncoder
+image_size: ${img_size}
+patch_size: ${patch_size}
+dim: ${embed_dim}
+depth: 12
+heads: 3
+mlp_dim: 768
+# frames a token attends to in each block, itself included (null = whole past)
+temporal_window: 5
+zero_init_temporal: true

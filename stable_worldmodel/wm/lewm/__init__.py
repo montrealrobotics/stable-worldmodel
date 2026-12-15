@@ -6,6 +6,7 @@ from .lewm_preln import LeWMPreLN
 from .lewm_proprio import LeWMProprio, LeWMProprioRes
 from .lewm_res import LeWMRes
 from .lewm_state import LeWMState
+from .lewm_video import LeWMVideo
 
 # Keep exported epoch checkpoints with the old residual target loadable.
 ResLeWM = LeWMRes
@@ -19,6 +20,7 @@ __all__ = [
     'LeWMProprioRes',
     'LeWMRes',
     'LeWMState',
+    'LeWMVideo',
     'PatchPredictor',
     'PlanGFlowNet',
     'ResLeWM',
