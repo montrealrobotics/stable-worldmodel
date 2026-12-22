@@ -11,6 +11,9 @@
 # Compare: mv vs base (second view), xview384 vs mv384 (cross-view loss), concat vs xview384
 # (no projector / no SIGReg on the latent). Needs both archives in $L/cluv_data. Prints the eval
 # command (h2, latest checkpoint) to run on a Mila login node once training has finished.
+# AFTER=<job id>: the multi-view arms start only if that job succeeds (afterok), e.g. the rerender
+# job that writes the two-view archive; base (overhead data) starts right away. If that job fails,
+# the dependent jobs stay pending (DependencyNeverSatisfied): scancel them.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 SEED=${SEED:-1}
@@ -33,7 +36,9 @@ for arm in ${ARMS:-base mv mv384 xview384 concat}; do
   [[ -n "${CFG[$arm]:-}" ]] || { echo "unknown arm $arm" >&2; exit 1; }
   read -ra args <<< "${CFG[$arm]}"
   NAME=mvab${EPOCHS}_${arm}_s$SEED
-  OUT=$(cluv submit mila scripts/cluv/train_vision_lewm.sbatch --parsable $GRES \
+  DEP=""
+  [[ -n "${AFTER:-}" && "${args[0]}" == "--dataset=$MV_DATA" ]] && DEP="--dependency=afterok:$AFTER"
+  OUT=$(cluv submit mila scripts/cluv/train_vision_lewm.sbatch --parsable $GRES $DEP \
     --job-name=mvab_$arm -- "${args[0]}" "${args[1]}" --run-name=$NAME "${args[@]:2}" $COMMON | tail -1)
   [[ "$OUT" =~ ^[0-9]+$ ]] || { echo "could not read the job id: $OUT" >&2; exit 1; }
   RUNS+="${NAME}_$OUT "
