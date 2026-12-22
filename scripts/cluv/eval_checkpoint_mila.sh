@@ -24,7 +24,9 @@ EVAL_CONFIG=${EVAL_CONFIG:-maniskill_overhead}
 # so caches never mix). Freeze a complete dir with:
 #   tar -cf $L/expert_goal_cache_<config>.tar -C $L --transform 's,^expert_goal_cache_<config>,expert_goal_cache,' expert_goal_cache_<config>
 CACHE_TAR=$L/expert_goal_cache_$EVAL_CONFIG.tar
-[[ "$EVAL_CONFIG" == maniskill_overhead ]] && CACHE_TAR=$L/expert_goal_cache.tar
+# Multi-view overhead evals share the overhead goals: extra camera views are kept out of the
+# goal cache key (ManiSkillSWMEnv.goal_cache_env_kwargs).
+[[ "$EVAL_CONFIG" == maniskill_overhead || "$EVAL_CONFIG" == maniskill_overhead_multiview ]] && CACHE_TAR=$L/expert_goal_cache.tar
 if [[ -f "$CACHE_TAR" ]]; then
   export EXPERT_CACHE_TAR=$CACHE_TAR
 else

@@ -316,7 +316,10 @@ class ExpertGoalSampler:
                 'options': options,
                 'start_from_beginning': bool(start_from_beginning),
                 'env_id': env.env_id,
-                'env_kwargs': env._planning_env_kwargs,
+                # Without extra camera views (they do not change the goal).
+                'env_kwargs': env.goal_cache_env_kwargs()
+                if hasattr(env, 'goal_cache_env_kwargs')
+                else env._planning_env_kwargs,
                 'camera_name': env.camera_name,
                 'image_size': env.image_size,
                 'state_goal': env.state_goal,

@@ -186,3 +186,14 @@ def test_no_extra_views_adds_nothing(make):
 def test_bad_extra_views(make, views):
     with pytest.raises(ValueError):
         make(extra_views=views)
+
+
+def test_goal_cache_key_ignores_extra_views(make):
+    """Multi-view evals reuse the goal cache of the same eval without them."""
+    plain, _ = make()
+    plain_kwargs = plain.goal_cache_env_kwargs()
+    multi, _ = make(
+        extra_views={'pixels_base': {'camera': 'base_camera', 'fov': 1.0}}
+    )
+    assert multi._planning_env_kwargs != plain._planning_env_kwargs
+    assert multi.goal_cache_env_kwargs() == plain_kwargs

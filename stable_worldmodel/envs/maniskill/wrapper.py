@@ -228,6 +228,10 @@ class ManiSkillSWMEnv(gym.Env):
                 }
             }
         self.extra_views = {}
+        # What the extra views add to the env kwargs; kept out of the expert
+        # goal cache key, since extra cameras do not change the goals.
+        self._extra_view_kwargs = set()
+        self._extra_view_sensors = None
         for key, view in (extra_views or {}).items():
             if not key.startswith('pixels_'):
                 raise ValueError(
@@ -238,10 +242,16 @@ class ManiSkillSWMEnv(gym.Env):
             if name == camera_name:
                 raise ValueError(f'extra view {key} repeats camera {name}')
             self.extra_views[key] = name
-            if env_id == 'OverheadPushT-v1' and name == 'base_camera':
-                kwargs['include_base_camera'] = True
-            if env_id == 'OverheadPushT-v1' and name == 'overhead_camera_hr':
-                kwargs['include_overhead_hr'] = True
+            if self._extra_view_sensors is None:
+                self._extra_view_sensors = sensor_configs
+            flags = {
+                'base_camera': 'include_base_camera',
+                'overhead_camera_hr': 'include_overhead_hr',
+            }
+            if env_id == 'OverheadPushT-v1' and name in flags:
+                if not kwargs.get(flags[name]):
+                    self._extra_view_kwargs.add(flags[name])
+                kwargs[flags[name]] = True
             if 'width' in sensor_configs:  # flat settings: main camera only
                 sensor_configs = {camera_name: sensor_configs}
             settings = {'width': image_size, 'height': image_size}
@@ -334,6 +344,21 @@ class ManiSkillSWMEnv(gym.Env):
                 f'Unexpected camera RGB: {pixels.shape}, {pixels.dtype}'
             )
         return pixels
+
+    def goal_cache_env_kwargs(self):
+        """Env kwargs for the expert goal cache key, without the extra views.
+
+        Extra cameras do not change physics or the expert's input, so
+        multi-view evaluations reuse the goal cache of the same setup without
+        them (e.g. the overhead eval's expert_goal_cache.tar).
+        """
+        kwargs = dict(self._planning_env_kwargs)
+        if not self.extra_views:
+            return kwargs
+        for key in self._extra_view_kwargs:
+            kwargs.pop(key, None)
+        kwargs['sensor_configs'] = self._extra_view_sensors
+        return kwargs
 
     def _extra_views(self, obs):
         """RGB of every extra view, keyed by its info key."""

@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Multi-view ablation, fast version: 10-epoch runs on Mila (cluv), same recipe as base_s1
+# (ResLeWM, no projector/predictor norm, seed 1) but a 10-epoch cosine schedule, so a fresh
+# single-view arm is the baseline. Run from the laptop:  bash scripts/cluv/submit_multiview_ablation.sh
+# Arms (ARMS="..." to pick):
+#   base        single view (overhead), lewm,                     latent 192, SIGReg 0.009
+#   mv          two views, lewm_multiview,                        latent 192, SIGReg 0.009
+#   mv384       two views, lewm_multiview latent_dim=384,         latent 384, SIGReg 0.009
+#   xview384    + cross-view loss, lewm_multiview_xview, 384,     SIGReg 0.009 + cross-view
+#   concat      lewm_multiview_xview_concat: latent = per-view embeddings (384), cross-view only
+# Compare: mv vs base (second view), xview384 vs mv384 (cross-view loss), concat vs xview384
+# (no projector / no SIGReg on the latent). Needs both archives in $L/cluv_data. Prints the eval
+# command (h2, latest checkpoint) to run on a Mila login node once training has finished.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+SEED=${SEED:-1}
+EPOCHS=${EPOCHS:-10}
+MV_DATA=${MV_DATA:-mv_overhead_basecam_noisy_replay_100k.lance.tar.gz}
+SV_DATA=${SV_DATA:-overhead_rgb_noisy_replay_100k.lance.tar.gz}
+GRES=${GPU:+--gpus=$GPU:1}
+NORM="model.projector.norm_fn=null model.pred_proj.norm_fn=null"
+COMMON="$NORM trainer.max_epochs=$EPOCHS save_epoch_interval=5 seed=$SEED"
+MV=model._target_=stable_worldmodel.wm.lewm.LeWMMultiViewRes
+declare -A CFG=(
+  [base]="--dataset=$SV_DATA --config=lewm model._target_=stable_worldmodel.wm.lewm.ResLeWM loss.sigreg.weight=0.009"
+  [mv]="--dataset=$MV_DATA --config=lewm_multiview $MV loss.sigreg.weight=0.009"
+  [mv384]="--dataset=$MV_DATA --config=lewm_multiview $MV loss.sigreg.weight=0.009 latent_dim=384"
+  [xview384]="--dataset=$MV_DATA --config=lewm_multiview_xview $MV loss.sigreg.weight=0.009 latent_dim=384"
+  [concat]="--dataset=$MV_DATA --config=lewm_multiview_xview_concat $MV"
+)
+RUNS=""
+for arm in ${ARMS:-base mv mv384 xview384 concat}; do
+  [[ -n "${CFG[$arm]:-}" ]] || { echo "unknown arm $arm" >&2; exit 1; }
+  read -ra args <<< "${CFG[$arm]}"
+  NAME=mvab${EPOCHS}_${arm}_s$SEED
+  OUT=$(cluv submit mila scripts/cluv/train_vision_lewm.sbatch --parsable $GRES \
+    --job-name=mvab_$arm -- "${args[0]}" "${args[1]}" --run-name=$NAME "${args[@]:2}" $COMMON | tail -1)
+  [[ "$OUT" =~ ^[0-9]+$ ]] || { echo "could not read the job id: $OUT" >&2; exit 1; }
+  RUNS+="${NAME}_$OUT "
+  echo "$arm ${NAME}_$OUT"
+done
+echo "When training has finished, on a Mila login node:"
+echo "  cd ~/git/stable-worldmodel && RUNS=\"${RUNS% }\" bash scripts/cluv/eval_multiview_ablation_mila.sh"
