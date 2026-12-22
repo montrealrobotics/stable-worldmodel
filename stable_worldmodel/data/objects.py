@@ -7,7 +7,7 @@ LanceDataset decodes it like any image, to (T, 3, H, W) uint8 with the label in
 every channel. Then, on the batch:
 
     labels = mask_labels(batch['mask'])
-    ids = object_ids(meta['objects'], ['tee', 'robot'])
+    ids = object_ids(meta['objects'], ['Tee', 'robot'])
     out = object_images(batch['pixels'], labels, ids, mode='crop', crop_size=64)
     out['images']   # (B, T, K, C, 64, 64)
 

@@ -6,8 +6,8 @@ renders the dataset's camera with ManiSkill's segmentation texture. Segmentation
 ids are grouped into objects through `env.segmentation_id_map`:
 
     robot      all articulation links (panda + stick)
-    <name>     every other actor by its name, e.g. the pushed `tee` and the
-               visual-only `goal_tee` (exact names are printed at start)
+    <name>     every other actor by its name, e.g. the pushed `Tee`, the
+               visual-only `goal_Tee` and `goal_ee` marker
 
 Table and ground actors are dropped (background).
 
