@@ -11,11 +11,11 @@ import stable_pretraining as spt
 import torch
 import torch._functorch.config
 import torch.nn.functional as F
-from torch import nn
 from lightning.pytorch.callbacks import Callback
 from lightning.pytorch.loggers import WandbLogger
 from omegaconf import OmegaConf, open_dict
 from stable_pretraining import data as dt
+from torch import nn
 
 import stable_worldmodel as swm
 from stable_worldmodel.data import column_normalizer as get_column_normalizer
@@ -564,6 +564,23 @@ def normalize_pixels(batch):
     return batch
 
 
+def cross_view_loss(view_emb, sigreg, lambd=0.05):
+    """LeJEPA loss between camera views of the same frames.
+
+    view_emb: (V, B, T, D) per-view embeddings. Invariance pulls every view to
+    the views' mean (no stop-gradient, as in LeJEPA); SIGReg keeps each view's
+    embeddings isotropic Gaussian over the batch, per view and frame, so the
+    agreement cannot collapse. Returns (loss, invariance, sigreg) with loss =
+    (1 - lambd) * invariance + lambd * sigreg (LeJEPA's weighting).
+    Reference: https://arxiv.org/abs/2511.08544
+    """
+    centre = view_emb.mean(0, keepdim=True)
+    invariance = (view_emb - centre).square().mean()
+    v, b, t, d = view_emb.shape
+    reg = sigreg(view_emb.transpose(1, 2).reshape(v * t, b, d))
+    return (1 - lambd) * invariance + lambd * reg, invariance, reg
+
+
 def sigreg_weight(sigreg, progress):
     """SIGReg weight at a training progress in [0, 1].
 
@@ -639,6 +656,22 @@ def lejepa_forward(self, batch, stage, cfg):
         reg_emb = reg_emb[:, : ctx_len + n_preds]
     output['sigreg_loss'] = self.sigreg(reg_emb.transpose(0, 1))
     output['loss'] = output['pred_loss'] + lambd * output['sigreg_loss']
+    cross = cfg.loss.get('cross_view') or {}
+    if cross.get('weight', 0) > 0:
+        if 'view_emb' not in output:
+            raise ValueError(
+                'loss.cross_view needs a multi-view model with view_projector'
+            )
+        # The frames the prediction loss uses.
+        view_emb = output['view_emb'][:, :, : ctx_len + n_preds]
+        (
+            output['cross_view_loss'],
+            output['cross_view_inv_loss'],
+            output['cross_view_sigreg_loss'],
+        ) = cross_view_loss(view_emb, self.sigreg, cross.get('lambd', 0.05))
+        output['loss'] = (
+            output['loss'] + cross.weight * output['cross_view_loss']
+        )
     aux_yaw = cfg.loss.get('aux_yaw') or {}
     if aux_yaw.get('weight', 0) > 0:
         w, x, y, z = batch[aux_yaw.column][..., 3:7].float().unbind(-1)

@@ -24,15 +24,15 @@ def load_train_script():
     return module
 
 
-load_train_script()
+TRAIN = load_train_script()
 
 
-def tiny_model(target='LeWMMultiView'):
+def tiny_model(target='LeWMMultiView', config='lewm_multiview'):
     with hydra.initialize_config_dir(
         version_base=None, config_dir=str(ROOT / 'scripts/train/config')
     ):
         cfg = hydra.compose(
-            config_name='lewm_multiview',
+            config_name=config,
             overrides=[
                 f'model._target_=stable_worldmodel.wm.lewm.{target}',
                 'img_size=16',
@@ -130,3 +130,120 @@ def test_needs_two_views_starting_with_pixels():
         LeWMMultiView(None, None, None, views=['pixels'])
     with pytest.raises(ValueError):
         LeWMMultiView(None, None, None, views=['pixels_base', 'pixels'])
+
+
+def compose(config):
+    with hydra.initialize_config_dir(
+        version_base=None, config_dir=str(ROOT / 'scripts/train/config')
+    ):
+        return hydra.compose(config_name=config)
+
+
+def test_cross_view_is_an_ablation_flag():
+    """Off in lewm_multiview, on (with a view projector) in lewm_multiview_xview."""
+    base, xview = compose('lewm_multiview'), compose('lewm_multiview_xview')
+    assert (
+        base.loss.cross_view.weight == 0 and base.model.view_projector is None
+    )
+    assert xview.loss.cross_view.weight > 0
+    assert xview.model.view_projector.norm_fn == xview.model.projector.norm_fn
+    # Everything the latent depends on is the same in both arms.
+    for key in ('views', 'projector', 'predictor', 'pred_proj'):
+        assert base.model[key] == xview.model[key]
+
+
+def test_view_embeddings_only_with_projector():
+    data = batch()
+    assert 'view_emb' not in tiny_model().encode(dict(data))
+    model = tiny_model('LeWMMultiViewRes', 'lewm_multiview_xview')
+    out = model.encode(dict(data))
+    assert out['view_emb'].shape == (2, 2, 3, 192)  # (V, B, T, D)
+    ref = tiny_model('LeWMMultiViewRes', 'lewm_multiview_xview')
+    ref.load_state_dict(model.state_dict())
+    # The projector does not change the fused latent.
+    assert torch.allclose(out['emb'], ref.encode(dict(data))['emb'])
+
+
+def test_cross_view_loss():
+    from stable_worldmodel.wm.loss import SIGReg
+
+    torch.manual_seed(0)
+    sigreg = SIGReg(num_proj=64)
+    z = torch.randn(1, 256, 2, 8)
+    same = z.expand(2, -1, -1, -1)
+    loss, inv, reg = TRAIN.cross_view_loss(same, sigreg, lambd=0.05)
+    assert inv == 0 and torch.isclose(loss, 0.05 * reg)
+    apart = torch.cat([z, z + 1.0])
+    _, inv_apart, _ = TRAIN.cross_view_loss(apart, sigreg)
+    assert torch.isclose(
+        inv_apart, torch.tensor(0.25)
+    )  # each view 0.5 from the mean
+    # Collapsed embeddings are penalised by SIGReg even when the views agree.
+    collapsed = torch.zeros(2, 256, 2, 8)
+    _, _, reg_collapsed = TRAIN.cross_view_loss(collapsed, sigreg)
+    assert reg_collapsed > 10 * reg
+    # Gradients reach the per-view embeddings.
+    apart.requires_grad_(True)
+    TRAIN.cross_view_loss(apart, sigreg)[0].backward()
+    assert apart.grad.abs().sum() > 0
+
+
+@pytest.mark.parametrize('config', ['lewm_multiview', 'lewm_multiview_xview'])
+def test_training_step(config):
+    """lejepa_forward on both ablation arms: the cross-view loss only in xview,
+    and every parameter (the view projector included) gets a gradient."""
+    from types import SimpleNamespace
+
+    with hydra.initialize_config_dir(
+        version_base=None, config_dir=str(ROOT / 'scripts/train/config')
+    ):
+        cfg = hydra.compose(
+            config,
+            overrides=[
+                'model._target_=stable_worldmodel.wm.lewm.LeWMMultiViewRes',
+                'img_size=16',
+                'patch_size=8',
+                'wm.history_size=2',
+                'model.projector.norm_fn=null',
+                'model.pred_proj.norm_fn=null',
+                'model.action_encoder.input_dim=2',
+                'model.predictor.depth=1',
+                'model.predictor.heads=2',
+                'model.predictor.dim_head=8',
+                'model.predictor.mlp_dim=32',
+                'loss.sigreg.kwargs.num_proj=64',
+                'gradient_diagnostics_interval=0',
+            ],
+        )
+    model = hydra.utils.instantiate(cfg.model)
+    for m in model.predictor.modules():  # AdaLN-zero gates start closed
+        if hasattr(m, 'adaLN_modulation'):
+            torch.nn.init.normal_(m.adaLN_modulation[-1].weight, std=0.02)
+    module = SimpleNamespace(
+        model=model,
+        sigreg=TRAIN.SIGReg(**cfg.loss.sigreg.kwargs),
+        log_dict=lambda *a, **k: None,
+        global_step=0,
+    )
+    b = {
+        k: torch.randint(0, 255, (4, 3, 3, 16, 16), dtype=torch.uint8)
+        for k in ('pixels', 'pixels_base')
+    }
+    b['action'] = torch.randn(4, 3, 2)
+    out = TRAIN.lejepa_forward(module, b, 'fit', cfg)
+    xview = config.endswith('xview')
+    assert ('cross_view_loss' in out) == xview
+    if xview:
+        expected = (
+            out['pred_loss']
+            + cfg.loss.sigreg.weight * out['sigreg_loss']
+            + out['cross_view_loss']
+        )
+        assert torch.isclose(out['loss'], expected)
+    out['loss'].backward()
+    missing = [
+        n
+        for n, p in model.named_parameters()
+        if p.requires_grad and (p.grad is None or not p.grad.any())
+    ]
+    assert not missing, missing

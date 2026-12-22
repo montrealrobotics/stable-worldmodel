@@ -17,10 +17,16 @@ class LeWMMultiView(LeWM):
     Prediction, rollout and planning costs are shared with LeWM. Planning goals
     need every view: ``goal`` for ``pixels`` and ``goal_<column>`` for the
     others (``goal_pixels_base``), which flat_goal_encode maps back.
+
+    With ``view_projector`` (an MLP shared by the views), encode also returns
+    one embedding per view, ``view_emb`` (V, B, T, D), for a LeJEPA-style
+    cross-view loss (scripts/train/lewm.py, loss.cross_view). The fused latent
+    is unchanged; the views only share the encoder.
     """
 
-    def __init__(self, *args, views, **kwargs):
+    def __init__(self, *args, views, view_projector=None, **kwargs):
         super().__init__(*args, **kwargs)
+        self.view_projector = view_projector
         if len(views) < 2:
             raise ValueError('LeWMMultiView needs at least two views')
         if views[0] != 'pixels':
@@ -40,6 +46,11 @@ class LeWMMultiView(LeWM):
         )
         output = self.encoder(pixels, interpolate_pos_encoding=True)
         cls = output.last_hidden_state[:, 0]  # (V * b * t, D)
+        if self.view_projector is not None:
+            view_emb = self.view_projector(cls)
+            info['view_emb'] = rearrange(
+                view_emb, '(v b t) d -> v b t d', v=len(self.views), b=b, t=t
+            )
         cls = rearrange(cls, '(v n) d -> n (v d)', v=len(self.views))
         emb = self.projector(cls)
         info['emb'] = rearrange(emb, '(b t) d -> b t d', b=b, t=t)

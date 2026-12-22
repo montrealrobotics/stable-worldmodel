@@ -123,6 +123,13 @@ loss:
     kwargs:
       knots: 17
       num_proj: 1024
+  # Multi-view models only (LeWMMultiView with view_projector): LeJEPA loss
+  # between camera views of the same frames, (1 - lambd) * invariance + lambd *
+  # SIGReg on per-view embeddings, added with `weight`. 0 = off (ablation:
+  # lewm_multiview vs lewm_multiview_xview).
+  cross_view:
+    weight: 0.0
+    lambd: 0.05
   # Diagnostic only: a linear head predicts the object's yaw (sin, cos) from
   # the embedding, supervised with privileged simulator pose (wxyz quaternion
   # at indices 3:7 of `column`). Tests whether missing yaw limits planning.

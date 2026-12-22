@@ -1,0 +1,27 @@
+# Multi-view LeWM + LeJEPA-style cross-view loss (the ablation arm of
+# lewm_multiview). A shared MLP maps each view's CLS token to a per-view
+# embedding; loss.cross_view pulls the views of a frame to their mean, with
+# SIGReg on the per-view embeddings: (1 - lambd) * invariance + lambd * SIGReg,
+# added to the LeWM loss with `weight`. The fused latent used for prediction
+# and planning is the same as in lewm_multiview.
+defaults:
+  - lewm_multiview
+  - _self_
+
+output_model_name: lewm_multiview_xview
+
+model:
+  view_projector:
+    _target_: stable_worldmodel.wm.lewm.module.MLP
+    input_dim: ${embed_dim}
+    output_dim: ${embed_dim}
+    hidden_dim: 2048
+    # follows the projector's norm (BatchNorm, or null in the nobn runs)
+    norm_fn: ${model.projector.norm_fn}
+    weight_norm: false
+    fix_last_g: false
+
+loss:
+  cross_view:
+    weight: 1.0
+    lambd: 0.05
