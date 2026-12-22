@@ -53,11 +53,12 @@ def check_env(args):
         sim_backend='physx_cpu',
         extra_views={'pixels_base': {'camera': 'base_camera', 'fov': 1.0}},
     )
+    # In evals the world's AddPixelsWrapper puts render() into info['pixels'].
     _, info = env.reset(seed=0)
-    infos = [info]
+    infos = [{**info, 'pixels': env.render()}]
     for _ in range(args.steps):
-        action = env.action_space.sample()
-        infos.append(env.step(action)[-1])
+        info = env.step(env.action_space.sample())[-1]
+        infos.append({**info, 'pixels': env.render()})
     env.close()
     shape = (args.image_size, args.image_size, 3)
     for i, info in enumerate(infos):
