@@ -27,7 +27,7 @@ def load_train_script():
 TRAIN = load_train_script()
 
 
-def tiny_model(target='LeWMMultiView', config='lewm_multiview'):
+def tiny_model(target='LeWMMultiView', config='lewm_multiview', extra=()):
     with hydra.initialize_config_dir(
         version_base=None, config_dir=str(ROOT / 'scripts/train/config')
     ):
@@ -45,6 +45,7 @@ def tiny_model(target='LeWMMultiView', config='lewm_multiview'):
                 'model.predictor.mlp_dim=32',
                 'model.projector.hidden_dim=32',
                 'model.pred_proj.hidden_dim=32',
+                *extra,
             ],
         )
     assert cfg.model.projector.input_dim == 2 * cfg.embed_dim
@@ -282,3 +283,34 @@ def test_concat_views_needs_view_projector():
         LeWMMultiView(
             None, None, None, views=['pixels', 'pixels_base'], fusion='mean'
         )
+
+
+@pytest.mark.parametrize('config', ['lewm_multiview', 'lewm_multiview_xview'])
+def test_latent_dim_option(config):
+    """Default latent = embed_dim; latent_dim=384 keeps the projector output as
+    wide as its input (2 x 192), like the concat arm."""
+    data = batch()
+    assert (
+        tiny_model('LeWMMultiViewRes', config)
+        .encode(dict(data))['emb']
+        .shape[-1]
+        == 192
+    )
+    model = tiny_model('LeWMMultiViewRes', config, extra=['latent_dim=384'])
+    out = model.encode(dict(data))
+    assert out['emb'].shape == (2, 3, 384)
+    preds = model.predict(
+        {'emb': out['emb'][:, :2], 'act_emb': out['act_emb'][:, :2]}
+    )['preds']
+    assert preds.shape == (2, 2, 384)
+    if 'view_emb' in out:  # per-view embeddings keep embed_dim
+        assert out['view_emb'].shape[-1] == 192
+
+
+def test_concat_latent_matches_wide_projector_arms():
+    cfg = compose('lewm_multiview_xview_concat')
+    wide = compose('lewm_multiview_xview')
+    assert (
+        cfg.latent_dim == 2 * cfg.embed_dim
+        and wide.latent_dim == wide.embed_dim
+    )
