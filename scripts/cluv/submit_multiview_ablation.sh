@@ -13,7 +13,7 @@
 # command (h2, latest checkpoint) to run on a Mila login node once training has finished.
 # AFTER=<job id>: the multi-view arms start only if that job succeeds (afterok), e.g. the rerender
 # job that writes the two-view archive; base (overhead data) starts right away. If that job fails,
-# the dependent jobs stay pending (DependencyNeverSatisfied): scancel them.
+# Mila's Slurm (DependencyParameters=kill_invalid_depend) cancels the dependent jobs.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 SEED=${SEED:-1}
