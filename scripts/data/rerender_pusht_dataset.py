@@ -5,7 +5,8 @@ full restorable ManiSkill state (`state`). This script loads those states into
 a batched GPU OverheadPushT-v1 env (no physics steps) and renders another
 camera, by default ManiSkill's stock PushT `base_camera`. The output dataset
 keeps every column and the row order of the source and only replaces
-`pixels`; the `_episodes` side table and the collection JSON are copied (the
+`pixels` (or, with --add-column NAME, keeps `pixels` and adds the new view as
+column NAME, e.g. pixels_base for multi-view training); the `_episodes` side table and the collection JSON are copied (the
 JSON gains a `rerender` entry).
 
 Check: the first --verify-batches batches also compare the re-rendered source
@@ -18,6 +19,12 @@ Example:
         --source $SCRATCH/le-wm/datasets/overhead_rgb_noisy_replay_100k.lance \
         --output $SCRATCH/le-wm/datasets/basecam_fov1_noisy_replay_100k.lance \
         --camera-fov 1.0
+
+    # overhead `pixels` + base camera as `pixels_base` (multi-view)
+    python scripts/data/rerender_pusht_dataset.py \
+        --source $SCRATCH/le-wm/datasets/overhead_rgb_noisy_replay_100k.lance \
+        --output $SCRATCH/le-wm/datasets/mv_overhead_basecam_noisy_replay_100k.lance \
+        --camera-fov 1.0 --add-column pixels_base
 """
 
 import argparse
@@ -48,6 +55,11 @@ def parse_args():
     p.add_argument('--limit', type=int, default=None, help='Rows (for tests).')
     p.add_argument('--control-mode', default='pd_ee_delta_xy')
     p.add_argument('--encode-threads', type=int, default=8)
+    p.add_argument(
+        '--add-column',
+        default=None,
+        help='Keep `pixels` and write the new view to this column instead.',
+    )
     return p.parse_args()
 
 
@@ -69,7 +81,16 @@ def main():
     if 'state' not in schema.names or 'pixels' not in schema.names:
         raise ValueError('source needs `state` and `pixels` columns')
     total = src.count_rows() if args.limit is None else args.limit
-    other = [n for n in schema.names if n != 'pixels']
+    add = args.add_column
+    if add is not None:
+        if add in schema.names or not add.startswith('pixels_'):
+            raise ValueError(f'--add-column needs a new pixels_* name: {add}')
+        other = list(schema.names)
+        out_schema = schema.append(pa.field(add, pa.binary()))
+    else:
+        other = [n for n in schema.names if n != 'pixels']
+        out_schema = schema
+    target = add or 'pixels'
 
     meta_src = args.source.with_suffix('.collection.json')
     meta = json.loads(meta_src.read_text()) if meta_src.exists() else {}
@@ -134,9 +155,14 @@ def main():
             )
             frames = render(states.astype(np.float32))
             if index < args.verify_batches and source_camera in frames:
-                ref = src.take(
-                    list(range(done, done + rb.num_rows)), columns=['pixels']
-                ).column('pixels')
+                ref = (
+                    rb.column('pixels')
+                    if add is not None
+                    else src.take(
+                        list(range(done, done + rb.num_rows)),
+                        columns=['pixels'],
+                    ).column('pixels')
+                )
                 saved = np.stack(
                     [
                         np.array(
@@ -163,7 +189,7 @@ def main():
                 )
             )
             columns = {n: rb.column(n) for n in other}
-            columns['pixels'] = pa.array(jpegs, type=pa.binary())
+            columns[target] = pa.array(jpegs, type=pa.binary())
             done += rb.num_rows
             stats['rows'] = done
             if index % 50 == 0:
@@ -174,11 +200,13 @@ def main():
                     flush=True,
                 )
             yield pa.record_batch(
-                [columns[n] for n in schema.names], schema=schema
+                [columns[n] for n in out_schema.names], schema=out_schema
             )
 
-    reader = pa.RecordBatchReader.from_batches(schema, batches())
-    lance.write_dataset(reader, str(args.output), schema=schema, mode='create')
+    reader = pa.RecordBatchReader.from_batches(out_schema, batches())
+    lance.write_dataset(
+        reader, str(args.output), schema=out_schema, mode='create'
+    )
 
     episodes = args.source.with_name(args.source.stem + '_episodes.lance')
     if episodes.exists():
@@ -202,7 +230,7 @@ def main():
             str(args.output.with_name(args.output.stem + '_episodes.lance')),
             mode='create',
         )
-    meta['rerender'] = {
+    rerender = {
         'source': str(args.source),
         'camera_name': args.camera_name,
         'image_size': args.image_size,
@@ -213,8 +241,13 @@ def main():
         'verify_mae': stats['verify_mae'],
         'seconds': time.perf_counter() - started,
     }
-    meta['camera_name'] = args.camera_name
-    meta['image_size'] = args.image_size
+    if add is not None:
+        # `pixels` keeps the source camera; record the added view separately.
+        meta.setdefault('views', {})[add] = rerender
+    else:
+        meta['rerender'] = rerender
+        meta['camera_name'] = args.camera_name
+        meta['image_size'] = args.image_size
     args.output.with_suffix('.collection.json').write_text(
         json.dumps(meta, indent=2) + '\n'
     )
