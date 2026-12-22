@@ -188,7 +188,10 @@ def test_cross_view_loss():
     assert apart.grad.abs().sum() > 0
 
 
-@pytest.mark.parametrize('config', ['lewm_multiview', 'lewm_multiview_xview'])
+@pytest.mark.parametrize(
+    'config',
+    ['lewm_multiview', 'lewm_multiview_xview', 'lewm_multiview_xview_concat'],
+)
 def test_training_step(config):
     """lejepa_forward on both ablation arms: the cross-view loss only in xview,
     and every parameter (the view projector included) gets a gradient."""
@@ -231,7 +234,7 @@ def test_training_step(config):
     }
     b['action'] = torch.randn(4, 3, 2)
     out = TRAIN.lejepa_forward(module, b, 'fit', cfg)
-    xview = config.endswith('xview')
+    xview = 'xview' in config
     assert ('cross_view_loss' in out) == xview
     if xview:
         expected = (
@@ -247,3 +250,35 @@ def test_training_step(config):
         if p.requires_grad and (p.grad is None or not p.grad.any())
     ]
     assert not missing, missing
+
+
+def test_concat_views_latent_is_the_view_embeddings():
+    cfg = compose('lewm_multiview_xview_concat')
+    assert cfg.loss.sigreg.weight == 0  # only the cross-view SIGReg
+    assert cfg.loss.cross_view.weight > 0
+    model = tiny_model('LeWMMultiViewRes', 'lewm_multiview_xview_concat')
+    assert model.fusion == 'concat_views'
+    assert isinstance(model.projector, torch.nn.Identity)
+    out = model.encode(batch())
+    assert out['emb'].shape == (2, 3, 2 * 192)
+    v = out['view_emb']
+    assert torch.equal(out['emb'], torch.cat([v[0], v[1]], -1))
+    preds = model.predict(
+        {'emb': out['emb'][:, :2], 'act_emb': out['act_emb'][:, :2]}
+    )['preds']
+    assert preds.shape == (2, 2, 2 * 192)
+
+
+def test_concat_views_needs_view_projector():
+    with pytest.raises(ValueError):
+        LeWMMultiView(
+            None,
+            None,
+            None,
+            views=['pixels', 'pixels_base'],
+            fusion='concat_views',
+        )
+    with pytest.raises(ValueError):
+        LeWMMultiView(
+            None, None, None, views=['pixels', 'pixels_base'], fusion='mean'
+        )

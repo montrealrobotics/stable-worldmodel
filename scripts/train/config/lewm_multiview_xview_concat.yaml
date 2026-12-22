@@ -1,0 +1,31 @@
+# Cross-view multi-view LeWM whose latent is the concatenation of the per-view
+# embeddings (no projector over the concatenated CLS tokens), and without SIGReg
+# on that latent: each half is one view's embedding, which the cross-view loss
+# already regularizes (invariance to the views' mean + SIGReg per view).
+# sigreg_loss on the latent is still computed and logged (weight 0) as a
+# collapse check. Latent size = number of views x embed_dim; the predictor keeps
+# its hidden width (embed_dim) and maps in/out.
+defaults:
+  - lewm_multiview_xview
+  - _self_
+
+output_model_name: lewm_multiview_xview_concat
+# number of views x embed_dim
+latent_dim: ${eval:'${embed_dim} * 2'}
+
+model:
+  fusion: concat_views
+  # model.projector stays in the config (overrides such as
+  # model.projector.norm_fn=null keep working); concat_views does not use it.
+  predictor:
+    input_dim: ${latent_dim}
+    output_dim: ${latent_dim}
+  action_encoder:
+    emb_dim: ${latent_dim}
+  pred_proj:
+    input_dim: ${latent_dim}
+    output_dim: ${latent_dim}
+
+loss:
+  sigreg:
+    weight: 0.0

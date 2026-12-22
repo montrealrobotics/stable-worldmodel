@@ -2,6 +2,7 @@
 
 import torch
 from einops import rearrange
+from torch import nn
 
 from .lewm import LeWM
 from .lewm_res import LeWMRes
@@ -20,13 +21,27 @@ class LeWMMultiView(LeWM):
 
     With ``view_projector`` (an MLP shared by the views), encode also returns
     one embedding per view, ``view_emb`` (V, B, T, D), for a LeJEPA-style
-    cross-view loss (scripts/train/lewm.py, loss.cross_view). The fused latent
-    is unchanged; the views only share the encoder.
+    cross-view loss (scripts/train/lewm.py, loss.cross_view). With the default
+    ``fusion='projector'`` the fused latent is unchanged (projector over the
+    concatenated CLS tokens). ``fusion='concat_views'`` drops that projector:
+    the latent is the concatenation of the per-view embeddings (``len(views) *
+    D``), so the cross-view SIGReg regularizes the latent itself.
     """
 
-    def __init__(self, *args, views, view_projector=None, **kwargs):
+    FUSIONS = ('projector', 'concat_views')
+
+    def __init__(
+        self, *args, views, view_projector=None, fusion='projector', **kwargs
+    ):
         super().__init__(*args, **kwargs)
+        if fusion not in self.FUSIONS:
+            raise ValueError(f'fusion must be one of {self.FUSIONS}: {fusion}')
+        if fusion == 'concat_views' and view_projector is None:
+            raise ValueError("fusion='concat_views' needs a view_projector")
         self.view_projector = view_projector
+        self.fusion = fusion
+        if fusion == 'concat_views':
+            self.projector = nn.Identity()  # unused: no dead parameters
         if len(views) < 2:
             raise ValueError('LeWMMultiView needs at least two views')
         if views[0] != 'pixels':
@@ -51,9 +66,12 @@ class LeWMMultiView(LeWM):
             info['view_emb'] = rearrange(
                 view_emb, '(v b t) d -> v b t d', v=len(self.views), b=b, t=t
             )
-        cls = rearrange(cls, '(v n) d -> n (v d)', v=len(self.views))
-        emb = self.projector(cls)
-        info['emb'] = rearrange(emb, '(b t) d -> b t d', b=b, t=t)
+        if self.fusion == 'concat_views':
+            info['emb'] = rearrange(info['view_emb'], 'v b t d -> b t (v d)')
+        else:
+            cls = rearrange(cls, '(v n) d -> n (v d)', v=len(self.views))
+            emb = self.projector(cls)
+            info['emb'] = rearrange(emb, '(b t) d -> b t d', b=b, t=t)
 
         if 'action' in info:
             info['act_emb'] = self.action_encoder(info['action'])

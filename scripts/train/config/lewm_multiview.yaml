@@ -15,6 +15,9 @@ model:
   views: [pixels, pixels_base]
   # Per-view head for the cross-view loss; set by lewm_multiview_xview.
   view_projector: null
+  # projector: projector over the concatenated CLS tokens; concat_views: the
+  # latent is the concatenated per-view embeddings (lewm_multiview_xview_concat).
+  fusion: projector
   projector:
     # embed_dim x number of views; change with views.
     input_dim: ${eval:'${embed_dim} * 2'}
