@@ -32,6 +32,13 @@ def parse_args():
     p.add_argument('--dataset', type=Path, default=None)
     p.add_argument('--steps', type=int, default=3)
     p.add_argument('--image-size', type=int, default=128)
+    p.add_argument(
+        '--checks',
+        default='env,model',
+        help='Comma list of env, model, dataset. ManiSkill cannot enable GPU '
+        'PhysX (dataset) after CPU PhysX (env) in one process: run dataset '
+        'in its own call.',
+    )
     return p.parse_args()
 
 
@@ -101,6 +108,11 @@ def check_model(infos):
             ],
         )
     model = hydra.utils.instantiate(cfg.model).eval()
+    # AdaLN-zero gates start closed, so an untrained predictor ignores actions
+    # and every plan costs the same; open them to check actions reach the cost.
+    for m in model.predictor.modules():
+        if hasattr(m, 'adaLN_modulation'):
+            torch.nn.init.normal_(m.adaLN_modulation[-1].weight, std=0.02)
 
     def img(key):
         x = torch.from_numpy(infos[0][key]).permute(2, 0, 1).float() / 255
@@ -114,6 +126,9 @@ def check_model(infos):
             info, torch.randn(1, s, 3, 2)
         )
     assert costs.shape == (1, s) and torch.isfinite(costs).all()
+    assert costs.std() > 0, (
+        'all plans got the same cost: actions do not reach it'
+    )
     print(f'[model] ok: costs {costs.squeeze(0).tolist()}')
 
 
@@ -172,11 +187,18 @@ def check_dataset(args):
 def main():
     args = parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    infos = check_env(args)
-    check_model(infos)
-    if args.dataset is not None:
+    checks = set(args.checks.split(','))
+    if checks - {'env', 'model', 'dataset'}:
+        raise ValueError(f'unknown checks: {checks}')
+    if 'env' in checks or 'model' in checks:
+        infos = check_env(args)
+        if 'model' in checks:
+            check_model(infos)
+    if 'dataset' in checks:
+        if args.dataset is None:
+            raise ValueError('the dataset check needs --dataset')
         check_dataset(args)
-    print('smoke ok')
+    print(f'smoke ok: {sorted(checks)}')
 
 
 if __name__ == '__main__':

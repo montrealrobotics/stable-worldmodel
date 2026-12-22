@@ -50,7 +50,10 @@ cd "$SLURM_TMPDIR"
 
 echo "== 3. smoke_multiview"
 cd "$PROJECT_DIR"
-"$PY" -u scripts/plan/smoke_multiview.py --out "$OUT" --dataset "$SLURM_TMPDIR/mv_test.lance"
+# Separate processes: GPU PhysX (dataset) cannot start after CPU PhysX (env).
+"$PY" -u scripts/plan/smoke_multiview.py --out "$OUT" --checks env,model
+"$PY" -u scripts/plan/smoke_multiview.py --out "$OUT" --checks dataset \
+  --dataset "$SLURM_TMPDIR/mv_test.lance"
 
 cp -r "$SLURM_TMPDIR"/mv_test.lance "$SLURM_TMPDIR"/mv_test_episodes.lance \
   "$SLURM_TMPDIR"/mv_test.collection.json "$OUT/"
