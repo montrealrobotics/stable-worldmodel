@@ -144,12 +144,17 @@ class ManiSkillSWMEnv(gym.Env):
         expert_encoder='spatial_softmax',
         simulation_max_episode_steps=None,
         camera_fov=None,
+        extra_views=None,
         **kwargs,
     ):
         """Create the scene and optionally load a compatible PPO expert.
 
         Expert checkpoints provide trajectory goals; otherwise the native task
-        target supplies a rendered goal. State goals require an expert so that
+        target supplies a rendered goal. ``extra_views`` maps info keys to
+        more cameras for multi-view models, e.g. ``{'pixels_base': {'camera':
+        'base_camera', 'fov': 1.0}}``: each is rendered at ``image_size`` and
+        returned in info as ``pixels_base`` (current frame) and
+        ``goal_pixels_base`` (the goal), next to ``pixels`` and ``goal``. State goals require an expert so that
         each goal field comes from an observation of a reachable state.
         """
         super().__init__()
@@ -222,6 +227,29 @@ class ManiSkillSWMEnv(gym.Env):
                     'fov': camera_fov,
                 }
             }
+        self.extra_views = {}
+        for key, view in (extra_views or {}).items():
+            if not key.startswith('pixels_'):
+                raise ValueError(
+                    f'extra view key must start with pixels_: {key}'
+                )
+            view = dict(view)
+            name = view['camera']
+            if name == camera_name:
+                raise ValueError(f'extra view {key} repeats camera {name}')
+            self.extra_views[key] = name
+            if env_id == 'OverheadPushT-v1' and name == 'base_camera':
+                kwargs['include_base_camera'] = True
+            if env_id == 'OverheadPushT-v1' and name == 'overhead_camera_hr':
+                kwargs['include_overhead_hr'] = True
+            if 'width' in sensor_configs:  # flat settings: main camera only
+                sensor_configs = {camera_name: sensor_configs}
+            settings = {'width': image_size, 'height': image_size}
+            if view.get('fov') is not None:
+                settings['fov'] = view['fov']
+            sensor_configs = {**sensor_configs, name: settings}
+        self._views = {}
+        self._goal_views = {}
         if simulation_max_episode_steps is not None:
             kwargs['max_episode_steps'] = simulation_max_episode_steps
         # Reuse these settings for the separate expert-query simulator.
@@ -269,6 +297,12 @@ class ManiSkillSWMEnv(gym.Env):
                 self._expert.cameras = [
                     c for c in obs['sensor_data'] if c != 'base_camera'
                 ]
+            if self.extra_views:  # the expert keeps its training cameras
+                self._expert.cameras = [
+                    c
+                    for c in (self._expert.cameras or obs['sensor_data'])
+                    if c not in self.extra_views.values()
+                ]
             self._expert.build(self.env, obs, self.action_space)
 
     def _goal_errors(self, base=None):
@@ -283,14 +317,15 @@ class ManiSkillSWMEnv(gym.Env):
             errors = self._goal_errors()
         return self.task.reached(errors)
 
-    def _camera(self, obs):
+    def _camera(self, obs, camera_name=None):
         """Extract an unbatched RGB image and validate its shape and dtype."""
+        camera_name = camera_name or self.camera_name
         sensors = obs['sensor_data']
-        if self.camera_name not in sensors:
+        if camera_name not in sensors:
             raise ValueError(
-                f'Unknown camera {self.camera_name!r}; available: {list(sensors)}'
+                f'Unknown camera {camera_name!r}; available: {list(sensors)}'
             )
-        pixels = single(sensors[self.camera_name]['rgb'])
+        pixels = single(sensors[camera_name]['rgb'])
         if (
             pixels.shape != (self.image_size, self.image_size, 3)
             or pixels.dtype != np.uint8
@@ -299,6 +334,20 @@ class ManiSkillSWMEnv(gym.Env):
                 f'Unexpected camera RGB: {pixels.shape}, {pixels.dtype}'
             )
         return pixels
+
+    def _extra_views(self, obs):
+        """RGB of every extra view, keyed by its info key."""
+        return {
+            key: self._camera(obs, name)
+            for key, name in self.extra_views.items()
+        }
+
+    def _view_info(self):
+        """Info entries of the extra views: current frame and goal."""
+        info = {key: value.copy() for key, value in self._views.items()}
+        for key, value in self._goal_views.items():
+            info[f'goal_{key}'] = value.copy()
+        return info
 
     def _sync_pose(self):
         """Synchronize changed actor poses with GPU physics when enabled."""
@@ -318,7 +367,9 @@ class ManiSkillSWMEnv(gym.Env):
         try:
             self.task.set_object_pose(base, self.task.target_object_pose(base))
             self._sync_pose()
-            return self._camera(base.get_obs())
+            obs = base.get_obs()
+            self._goal_views = self._extra_views(obs)
+            return self._camera(obs)
         finally:
             self.task.set_object_pose(base, original)
             self._sync_pose()
@@ -326,6 +377,7 @@ class ManiSkillSWMEnv(gym.Env):
     def _observation(self, obs):
         """Flatten state fields to NumPy arrays and cache the current RGB view."""
         self._pixels = self._camera(obs)
+        self._views = self._extra_views(obs)
         return {
             key: single(value).astype(np.float32)
             for key, (_, value) in named_observation_leaves(obs).items()
@@ -349,6 +401,7 @@ class ManiSkillSWMEnv(gym.Env):
             self._goal_pose = self.task.object_pose(base).clone()
             self._goal_eef_position = self.task.eef_position(base).clone()
             self.goal_observation = self._observation(base.get_obs())
+            self._goal_views = {k: v.copy() for k, v in self._views.items()}
             self._goal = (
                 self._pixels.copy()
                 if goal is None
@@ -393,6 +446,7 @@ class ManiSkillSWMEnv(gym.Env):
         return observation, {
             **errors,
             **self._state_goal_info(),
+            **self._view_info(),
             'goal': self._goal.copy(),
             'success': self._goal_reached(errors)
             if self._goal_pose is not None
@@ -440,6 +494,7 @@ class ManiSkillSWMEnv(gym.Env):
             {
                 **errors,
                 **self._state_goal_info(),
+                **self._view_info(),
                 'goal': self._goal.copy(),
                 'success': success,
                 'task_success': task_success,

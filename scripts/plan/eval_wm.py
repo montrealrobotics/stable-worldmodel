@@ -44,7 +44,8 @@ def make_policy(cfg, model, process, transform, action_bounds=None):
     if mode not in ('bc', 'cem'):
         raise ValueError('policy_mode must be bc or cem')
     prior = model if isinstance(model, LeWMGCBC) else None
-    history_keys = ('pixels',)
+    # Multi-view models keep a frame history for every view.
+    history_keys = tuple(getattr(model, 'views', None) or ('pixels',))
     if prior is not None:
         if prior.action_block != cfg.plan_config.action_block:
             raise ValueError('Prior action_block must match planning config')
@@ -251,6 +252,10 @@ def run(cfg: DictConfig):
                 torch.compile(getattr(dynamics, encoder_attr)),
             )
             dynamics.predictor = torch.compile(dynamics.predictor)
+        # Multi-view models: every view and its goal get the image transform.
+        for view in getattr(dynamics, 'views', None) or []:
+            for key in (view, 'goal' if view == 'pixels' else f'goal_{view}'):
+                transform.setdefault(key, img_transform(cfg, img_dtype))
         policy = make_policy(
             cfg,
             model,

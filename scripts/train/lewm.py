@@ -858,6 +858,12 @@ def run(cfg):
             if col not in cfg.data.dataset.keys_to_load:
                 cfg.data.dataset.keys_to_load.append(col)
 
+    # Multi-view models: load every view column (pixels* get image transforms).
+    with open_dict(cfg):
+        for col in cfg.model.get('views') or []:
+            if col not in cfg.data.dataset.keys_to_load:
+                cfg.data.dataset.keys_to_load.append(col)
+
     # Yaw auxiliary: load the raw object pose; it must stay unnormalized.
     aux_yaw = cfg.loss.get('aux_yaw') or {}
     aux_col = aux_yaw.get('column') if aux_yaw.get('weight', 0) > 0 else None

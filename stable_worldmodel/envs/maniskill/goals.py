@@ -153,6 +153,10 @@ class ExpertGoalSampler:
                 torch.as_tensor(action, device=base.device)[None]
             )
         replay_image = env._camera(obs)
+        # Extra views of the goal (multi-view models): the replay reaches the
+        # goal frame exactly (checked below), and renders every camera.
+        if getattr(env, 'extra_views', None):
+            env._goal_views = env._extra_views(obs)
         errors = env._goal_errors()
         env.replay_report = {
             **errors,

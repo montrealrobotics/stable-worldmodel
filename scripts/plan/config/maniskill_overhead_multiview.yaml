@@ -1,0 +1,16 @@
+# Overhead PushT evaluation for multi-view LeWM (LeWMMultiView[Res]) trained on
+# overhead `pixels` + base camera `pixels_base` (rerender --add-column pixels_base,
+# base_camera fov 1.0). The env renders the base camera too and returns
+# pixels_base / goal_pixels_base; eval_wm.py adds their image transforms and
+# frame history from the model's `views`.
+defaults:
+  - maniskill_overhead
+  - _self_
+subdir: overhead_multiview_${now:%Y%m%d_%H%M%S}
+world:
+  extra_views:
+    pixels_base:
+      camera: base_camera
+      fov: 1.0
+eval:
+  image_keys: [pixels, goal, pixels_base, goal_pixels_base]

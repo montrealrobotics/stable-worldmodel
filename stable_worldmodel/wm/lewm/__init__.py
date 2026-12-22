@@ -1,5 +1,6 @@
 from .gfn_policy import PlanGFlowNet
 from .lewm import LeWM
+from .lewm_multiview import LeWMMultiView, LeWMMultiViewRes
 from .lewm_oneshot import LeWMOneShotRes
 from .lewm_patch import LeWMPatch, PatchPredictor
 from .lewm_preln import LeWMPreLN
@@ -13,6 +14,8 @@ ResLeWM = LeWMRes
 
 __all__ = [
     'LeWM',
+    'LeWMMultiView',
+    'LeWMMultiViewRes',
     'LeWMOneShotRes',
     'LeWMPatch',
     'LeWMPreLN',
