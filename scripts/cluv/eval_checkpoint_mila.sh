@@ -9,11 +9,13 @@
 #     objective=pose_probe objective.probe_path=$L/pose_probes/<run>/<label>_both.pt
 # EVAL_AFTER=<job id>: start only after that job has ended (afterany). Chain arrays with it so at
 # most 4 eval tasks run at once (each array has <= 4 tasks); the job id is printed on stdout.
+# EVAL_DEPENDENCY=<slurm dependency>: used instead of EVAL_AFTER's, e.g. afterok:<train job>,afterany:<eval>
+# to queue the eval of a run that is still training (pass HISTORY_LEN then: no config.yaml yet).
 set -euo pipefail
 RUN_DIR=$1
 EPOCH=$2
 shift 2
-L=/network/scratch/o/ozgur.aslan/le-wm
+L=${L:-/network/scratch/o/ozgur.aslan/le-wm}
 GPU=${EVAL_GPU:-l40s}
 # Camera variant: DATASET (training dataset name, no .lance) and EVAL_CONFIG. Runs trained on
 # basecam_* datasets: DATASET=basecam_fov1_noisy_replay_100k EVAL_CONFIG=maniskill_basecam.
@@ -52,10 +54,11 @@ PLAN_ARGS=(plan_config.action_block="$FRAMESKIP" plan_config.receding_horizon=$(
 # Results go to <eval dir>_h<horizon in blocks>: keep other frameskips out of sched_n100_h*.
 DEFAULT_EVAL_DIR=sched_n100; (( FRAMESKIP == 5 )) || DEFAULT_EVAL_DIR=sched_n100_fs$FRAMESKIP
 cd "$(dirname "$0")/../.."
+DEPENDENCY=${EVAL_DEPENDENCY:-${EVAL_AFTER:+afterany:$EVAL_AFTER}}
 CHECKPOINTS="$RUN_DIR/weights_epoch_$EPOCH.pt" GOAL_OFFSETS="$EVAL_GOALS" \
 VENV_TAR=$L/swm_venv.tar DATASET_TAR=$L/datasets/$DATASET.lance.tar.gz \
 EVAL_SAVE_DIR=$L/evals/${EVAL_DIR:-$DEFAULT_EVAL_DIR} HORIZON="${HORIZONS% }" CEM_ONLY=1 NUM_EVAL=100 PARALLEL_HORIZONS=1 \
 EVAL_CONFIG=$EVAL_CONFIG DATASET_NAME=$DATASET.lance \
-sbatch --parsable ${EVAL_AFTER:+--dependency=afterany:$EVAL_AFTER} --array=0-$(( ${#_goals[@]} - 1 )) --partition=long --gres=gpu:$GPU:1 --cpus-per-task=10 --mem=32G --time=${EVAL_TIME:-3:00:00} \
+sbatch --parsable ${DEPENDENCY:+--dependency=$DEPENDENCY} --array=0-$(( ${#_goals[@]} - 1 )) --partition=long --gres=gpu:$GPU:1 --cpus-per-task=10 --mem=32G --time=${EVAL_TIME:-3:00:00} \
   --job-name="eval-${EVAL_DIR:+$EVAL_DIR-}$(basename "$RUN_DIR")-e$EPOCH" \
   slurm_scripts/eval_vision_lewm.sbatch solver.batch_size=100 ++save_videos=false "${PLAN_ARGS[@]}" "$@"  # Mila copy (gitignored, not synced)

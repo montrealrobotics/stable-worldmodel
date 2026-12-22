@@ -9,8 +9,11 @@
 #   xview384    + cross-view loss, lewm_multiview_xview, 384,     SIGReg 0.009 + cross-view
 #   concat      lewm_multiview_xview_concat: latent = per-view embeddings (384), cross-view only
 # Compare: mv vs base (second view), xview384 vs mv384 (cross-view loss), concat vs xview384
-# (no projector / no SIGReg on the latent). Needs both archives in $L/cluv_data. Prints the eval
-# command (h2, latest checkpoint) to run on a Mila login node once training has finished.
+# (no projector / no SIGReg on the latent). Needs both archives in $L/cluv_data.
+# Evals (h2, epoch $EPOCHS) are queued on Mila right after the training jobs (over ssh): each waits
+# for its training job (afterok) and the eval arrays are chained (at most 4 eval tasks at once).
+# EVALS=0 skips that and prints the command for later; EVAL_AFTER=<job id> chains the evals after
+# eval jobs already in the queue.
 # AFTER=<job id>: the multi-view arms start only if that job succeeds (afterok), e.g. the rerender
 # job that writes the two-view archive; base (overhead data) starts right away. If that job fails,
 # Mila's Slurm (DependencyParameters=kill_invalid_depend) cancels the dependent jobs.
@@ -44,5 +47,14 @@ for arm in ${ARMS:-base mv mv384 xview384 concat}; do
   RUNS+="${NAME}_$OUT "
   echo "$arm ${NAME}_$OUT"
 done
-echo "When training has finished, on a Mila login node:"
-echo "  cd ~/git/stable-worldmodel && RUNS=\"${RUNS% }\" bash scripts/cluv/eval_multiview_ablation_mila.sh"
+EVAL_ENV="RUNS=\"${RUNS% }\" EPOCHS=$EPOCHS"
+EVAL_SCRIPT="bash scripts/cluv/eval_multiview_ablation_mila.sh"
+if [[ "${EVALS:-1}" == 1 ]]; then
+  echo "Queueing the evals on Mila (each after its training job):"
+  # cluv submit above synced Mila's checkout to this commit, so the eval scripts are there.
+  ${SSH:-ssh} mila "cd ~/git/stable-worldmodel && PENDING=1 ${EVAL_AFTER:+EVAL_AFTER=$EVAL_AFTER }$EVAL_ENV $EVAL_SCRIPT"
+else
+  EVAL_CMD="cd ~/git/stable-worldmodel && $EVAL_ENV $EVAL_SCRIPT"
+  echo "When training has finished, on a Mila login node:"
+  echo "  $EVAL_CMD"
+fi
