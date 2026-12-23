@@ -2,6 +2,12 @@ defaults:
   - maniskill_pusht
   - _self_
 subdir: overhead_vision_${now:%Y%m%d_%H%M%S}
+# Copy each eval's results to wandb (scripts/plan/eval_wm.py:log_eval_to_wandb); a wandb
+# failure only prints a warning. ++eval_wandb.enabled=false to turn it off.
+eval_wandb:
+  enabled: true
+  entity: jakd9
+  project: stable-wm-eval
 world:
   env_id: OverheadPushT-v1
   camera_name: overhead_camera

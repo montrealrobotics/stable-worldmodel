@@ -184,6 +184,50 @@ def evaluation_kwargs(cfg, dataset):
     }
 
 
+def log_eval_to_wandb(cfg, metrics, results_file, eval_time):
+    """Copy an eval's results to wandb (``eval_wandb.enabled``), so they can be read
+    without access to the cluster's filesystem. Never fails the eval: any wandb error
+    (no network, no login) is printed and the results stay only in ``results_file``.
+
+    One run per eval cell, named after the results dir (e.g. <model>_ep10_g10), with
+    the scalar metrics and the per-episode lists in the summary and the results file
+    uploaded as is (it holds the config and metrics that the analysis scripts parse).
+    """
+    wcfg = cfg.get('eval_wandb') or {}
+    if not wcfg.get('enabled', False):
+        return
+    try:
+        import wandb
+
+        name = Path(str(cfg.subdir)).name if cfg.get('subdir') else None
+        try:
+            config = OmegaConf.to_container(cfg, resolve=True)
+        except Exception:  # noqa: BLE001 - unresolvable interpolations
+            config = OmegaConf.to_container(cfg, resolve=False)
+        run = wandb.init(
+            entity=wcfg.get('entity'),
+            project=wcfg.get('project', 'stable-wm-eval'),
+            name=name,
+            group=wcfg.get('group') or Path(str(cfg.policy)).parent.name,
+            job_type='eval',
+            tags=[f'h{cfg.plan_config.horizon}'],
+            config=config,
+            dir=os.environ.get('SLURM_TMPDIR') or str(results_file.parent),
+            settings=wandb.Settings(init_timeout=float(wcfg.get('init_timeout', 120))),
+        )
+        for key, value in metrics.items():
+            value = np.asarray(value)
+            run.summary[key] = value.item() if value.ndim == 0 else value.tolist()
+        run.summary['evaluation_time'] = eval_time
+        run.summary['slurm_job_id'] = os.environ.get('SLURM_JOB_ID')
+        run.summary['results_path'] = str(results_file)
+        run.save(str(results_file), base_path=str(results_file.parent), policy='now')
+        run.finish()
+        print(f'[eval] results logged to wandb: {run.url}', flush=True)
+    except Exception as e:  # noqa: BLE001 - wandb must never fail the eval
+        print(f'[eval] wandb logging failed ({type(e).__name__}: {e}); results only in {results_file}', flush=True)
+
+
 @hydra.main(version_base=None, config_path='./config', config_name='pusht')
 def run(cfg: DictConfig):
     """Run evaluation of dinowm vs random policy."""
@@ -339,6 +383,8 @@ def run(cfg: DictConfig):
         f.write('==== RESULTS ====\n')
         f.write(f'metrics: {metrics}\n')
         f.write(f'evaluation_time: {end_time - start_time} seconds\n')
+
+    log_eval_to_wandb(cfg, metrics, results_path, end_time - start_time)
 
 
 if __name__ == '__main__':
