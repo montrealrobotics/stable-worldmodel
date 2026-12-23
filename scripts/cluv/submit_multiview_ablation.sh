@@ -17,6 +17,15 @@
 # AFTER=<job id>: the multi-view arms start only if that job succeeds (afterok), e.g. the rerender
 # job that writes the two-view archive; base (overhead data) starts right away. If that job fails,
 # Mila's Slurm (DependencyParameters=kill_invalid_depend) cancels the dependent jobs.
+# RESUME_FROM="<arm>=<train job id> ...": continue those arms from their Lightning last.ckpt (full
+# training state: epoch, optimizer, LR schedule) in a new job, e.g. to move them to an L40S or past
+# the 24 h limit. Only the listed arms are submitted. The checkpoint is looked up on Mila (over ssh)
+# via run_meta.json; each new job starts after its old one ends (afterany: a TIMEOUT counts as
+# failed), so this can be run while the old jobs are still training. last.ckpt is rewritten at
+# every epoch end, so the new job picks up the last completed epoch. Same run name, new
+# _<job id> suffix (new checkpoint dir); evals are queued for the new jobs as usual.
+#   RESUME_FROM="mv=12347355 mv384=12347356 xview384=12347357 concat=12347359" \
+#     bash scripts/cluv/submit_multiview_ablation.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 SEED=${SEED:-1}
@@ -37,15 +46,34 @@ declare -A CFG=(
   [xview384]="--dataset=$MV_DATA --config=lewm_multiview_xview $MV loss.sigreg.weight=0.009 latent_dim=384"
   [concat]="--dataset=$MV_DATA --config=lewm_multiview_xview_concat $MV"
 )
+L=${L:-/network/scratch/o/ozgur.aslan/le-wm}
+declare -A RESUME=()
+for pair in ${RESUME_FROM:-}; do
+  [[ "$pair" =~ ^([a-z0-9]+)=([0-9]+)$ ]] || { echo "RESUME_FROM: expected <arm>=<job id>, got $pair" >&2; exit 1; }
+  RESUME[${BASH_REMATCH[1]}]=${BASH_REMATCH[2]}
+done
+DEFAULT_ARMS="base mv mv384 xview384 concat"
+[[ -n "${RESUME_FROM:-}" ]] && DEFAULT_ARMS="${!RESUME[*]}"
 RUNS=""
-for arm in ${ARMS:-base mv mv384 xview384 concat}; do
+for arm in ${ARMS:-$DEFAULT_ARMS}; do
   [[ -n "${CFG[$arm]:-}" ]] || { echo "unknown arm $arm" >&2; exit 1; }
   read -ra args <<< "${CFG[$arm]}"
   NAME=mvab${EPOCHS}_${arm}_s$SEED
   DEP=""
   [[ -n "${AFTER:-}" && "${args[0]}" == "--dataset=$MV_DATA" ]] && DEP="--dependency=afterok:$AFTER"
+  RESUME_ARG=""
+  if [[ -n "${RESUME[$arm]:-}" ]]; then
+    old=${RESUME[$arm]}
+    meta=$(${SSH:-ssh} mila "grep -lE '\"slurm_job_id\": *\"?$old\"?[,}]' $L/runs/*/*/*/run_meta.json" | head -1 || true)
+    [[ -n "$meta" ]] || { echo "$arm: no run_meta.json for job $old under $L/runs" >&2; exit 1; }
+    ckpt=$(dirname "$meta")/checkpoints/last.ckpt
+    ${SSH:-ssh} mila "test -f $ckpt" || { echo "$arm: $ckpt does not exist (no epoch finished yet?)" >&2; exit 1; }
+    DEP="--dependency=afterany:$old"
+    RESUME_ARG="ckpt_path=$ckpt"
+    echo "$arm: resuming job $old from $ckpt"
+  fi
   OUT=$(cluv submit mila scripts/cluv/train_vision_lewm.sbatch --parsable $GRES $DEP \
-    --job-name=mvab_$arm -- "${args[0]}" "${args[1]}" --run-name=$NAME "${args[@]:2}" $COMMON | tail -1)
+    --job-name=mvab_$arm -- "${args[0]}" "${args[1]}" --run-name=$NAME "${args[@]:2}" $COMMON $RESUME_ARG | tail -1)
   [[ "$OUT" =~ ^[0-9]+$ ]] || { echo "could not read the job id: $OUT" >&2; exit 1; }
   RUNS+="${NAME}_$OUT "
   echo "$arm ${NAME}_$OUT"
