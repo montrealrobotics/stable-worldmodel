@@ -215,6 +215,8 @@ def log_eval_to_wandb(cfg, metrics, results_file, eval_time):
             dir=os.environ.get('SLURM_TMPDIR') or str(results_file.parent),
             settings=wandb.Settings(init_timeout=float(wcfg.get('init_timeout', 120))),
         )
+        # One history point: wandb only draws charts from logged history, not the summary.
+        run.log({k: np.asarray(v).item() for k, v in metrics.items() if np.ndim(v) == 0})
         for key, value in metrics.items():
             value = np.asarray(value)
             run.summary[key] = value.item() if value.ndim == 0 else value.tolist()
