@@ -11,6 +11,8 @@
 #     this): run names end in _<train job id>; each eval waits for its training job (afterok) and
 #     uses weights_epoch_$EPOCHS.pt, planning history HISTORY_LEN (default 1 = the training
 #     sbatch's wm.history_size). A failed training job cancels its eval (kill_invalid_depend).
+#   EPOCH=N: eval weights_epoch_N.pt of every run instead of the latest (must exist unless PENDING),
+#     e.g. compare all arms at the same epoch of the same schedule.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 L=${L:-/network/scratch/o/ozgur.aslan/le-wm}
@@ -25,14 +27,19 @@ for run in ${RUNS:?Set RUNS to the run dir names printed by submit_multiview_abl
   if [[ -n "${PENDING:-}" ]]; then
     train_job=${run##*_}
     [[ "$train_job" =~ ^[0-9]+$ ]] || { echo "$run: no _<train job id> suffix" >&2; exit 1; }
-    epoch=$EPOCHS
+    epoch=${EPOCH:-$EPOCHS}
     dependency=afterok:$train_job${dependency:+,$dependency}
     export HISTORY_LEN=${HISTORY_LEN:-1}
     [[ "$run" == *_base_* ]] && multiview="" || multiview=1
   else
-    epoch=$(ls "$dir"/weights_epoch_*.pt 2>/dev/null | sed -E 's/.*weights_epoch_([0-9]+)\.pt/\1/' | sort -n | tail -1)
-    [[ -n "$epoch" ]] || { echo "$run: no weights_epoch_*.pt in $dir" >&2; exit 1; }
-    if (( epoch < EPOCHS )) && [[ -z "${FORCE:-}" ]]; then
+    if [[ -n "${EPOCH:-}" ]]; then
+      epoch=$EPOCH
+      [[ -f "$dir/weights_epoch_$epoch.pt" ]] || { echo "$run: no weights_epoch_$epoch.pt in $dir" >&2; exit 1; }
+    else
+      epoch=$(ls "$dir"/weights_epoch_*.pt 2>/dev/null | sed -E 's/.*weights_epoch_([0-9]+)\.pt/\1/' | sort -n | tail -1)
+      [[ -n "$epoch" ]] || { echo "$run: no weights_epoch_*.pt in $dir" >&2; exit 1; }
+    fi
+    if [[ -z "${EPOCH:-}" ]] && (( epoch < EPOCHS )) && [[ -z "${FORCE:-}" ]]; then
       echo "$run: latest checkpoint is epoch $epoch < $EPOCHS (still training?); FORCE=1 to eval it" >&2; exit 1
     fi
     grep -q 'MultiView' "$dir/config.yaml" && multiview=1 || multiview=""
