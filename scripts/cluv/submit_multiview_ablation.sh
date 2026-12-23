@@ -23,6 +23,9 @@ SEED=${SEED:-1}
 EPOCHS=${EPOCHS:-10}
 MV_DATA=${MV_DATA:-mv_overhead_basecam_noisy_replay_100k.lance.tar.gz}
 SV_DATA=${SV_DATA:-overhead_rgb_noisy_replay_100k.lance.tar.gz}
+# GPU type (same as the evals); GPU= (empty) takes any GPU, which on Mila can be an RTX 8000
+# (no native bf16: ~2x slower with the bf16-mixed default).
+GPU=${GPU-l40s}
 GRES=${GPU:+--gpus=$GPU:1}
 NORM="model.projector.norm_fn=null model.pred_proj.norm_fn=null"
 COMMON="$NORM trainer.max_epochs=$EPOCHS save_epoch_interval=5 seed=$SEED"
